@@ -261,10 +261,20 @@ void DeckController::handlePlayPause()
         return;
     }
 
-    Action a;
-    a.id = ActionId::PlayPause;
-    a.deck = deckIndex;
-    queueOrExecute(a);
+    // Plan 09 table: Play and Pause are ALWAYS immediate.
+    // If starting a synced deck, align its phase to the other deck.
+    if (player->isPlaying())
+    {
+        player->stop();
+    }
+    else
+    {
+        if (player->getPositionRelative() >= kEndOfTrackRelPos)
+            player->setPositionRelative(transportCuePos >= 0.0 ? transportCuePos : 0.0);
+        if (queryIsSynced && queryIsSynced() && onRequestPhaseAlign)
+            onRequestPhaseAlign();
+        player->start();
+    }
 }
 
 void DeckController::handleCuePress()
@@ -341,12 +351,59 @@ void DeckController::handleHotCue(int index)
     if (index < 0 || index >= kNumHotCues || player == nullptr || ! player->isLoaded())
         return;
 
-    Action a;
-    a.id = ActionId::HotCue;
-    a.deck = deckIndex;
-    a.index = index;
     const float hue = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
-    queueOrExecute(a, hue);
+    const double divBeats = getQuantizeIntervalBeats();
+    const auto grid = player->getGridSnapshot();
+    const bool hasGrid = grid.isValid() && divBeats > 0.0;
+    const double curSecs = player->getCurrentPositionSeconds();
+    const double len = player->getLengthInSeconds();
+
+    // Case A: Hot cue is empty -> SET hot cue.
+    // Plan 09 table: Set hot cue snaps to NEAREST boundary (playing) or nearest beat (stopped).
+    if (! hotCues[index].isSet())
+    {
+        double targetSecs = curSecs;
+        if (grid.isValid())
+        {
+            if (player->isPlaying() && divBeats > 0.0)
+                targetSecs = BeatMath::nearestBoundarySeconds(curSecs, grid.bpm, grid.firstBeatSecs, divBeats);
+            else if (! player->isPlaying() && divBeats > 0.0)
+                targetSecs = BeatMath::nearestBoundarySeconds(curSecs, grid.bpm, grid.firstBeatSecs, 1.0);
+        }
+        const double relPos = len > 0.0 ? juce::jlimit(0.0, 1.0, targetSecs / len) : player->getPositionRelative();
+        hotCues[index].relativePos = relPos;
+        hotCues[index].hue         = hue;
+        if (onHotCuesChanged) onHotCuesChanged();
+        if (onSaveHotCues) onSaveHotCues();
+        return;
+    }
+
+    // Case B: Hot cue is set -> JUMP to hot cue.
+    // Plan 09 table: Jump to hot cue fires at NEXT boundary on audio thread (playing) or immediate (stopped).
+    const double targetSecs = hotCues[index].relativePos * len;
+    if (player->isPlaying() && hasGrid)
+    {
+        if (player->isQuantizedSlotPending(TrackSource::QuantizedSlot::Jump))
+        {
+            player->cancelQuantizedAction((int) TrackSource::QuantizedSlot::Jump);
+            if (onPendingActionChanged) onPendingActionChanged();
+            return;
+        }
+        const double curBeat = BeatMath::secondsToBeat(curSecs, grid);
+        const double targetBeat = BeatMath::nextBoundaryBeat(curBeat, divBeats);
+        player->scheduleQuantizedAction(TrackSource::QuantizedSlot::Jump, targetBeat, targetSecs);
+        if (onPendingActionChanged) onPendingActionChanged();
+        return;
+    }
+
+    player->setPositionRelative(hotCues[index].relativePos);
+    if (! player->isPlaying())
+    {
+        if (queryIsSynced && queryIsSynced() && onRequestPhaseAlign)
+            onRequestPhaseAlign();
+        player->start();
+    }
+    if (onAfterJump) onAfterJump();
 }
 
 void DeckController::handleHotCueClear(int index)
@@ -367,33 +424,112 @@ void DeckController::handleHotCueClear(int index)
 
 void DeckController::handleLoopIn()
 {
-    Action a; a.id = ActionId::LoopIn; a.deck = deckIndex;
-    queueOrExecute(a);
+    if (player == nullptr || ! player->isLoaded()) return;
+
+    const double divBeats = getQuantizeIntervalBeats();
+    const auto grid = player->getGridSnapshot();
+    const double curSecs = player->getCurrentPositionSeconds();
+    const double len = player->getLengthInSeconds();
+
+    if (player->isPlaying() && grid.isValid() && divBeats > 0.0)
+    {
+        const double curBeat = BeatMath::secondsToBeat(curSecs, grid);
+        const double nearestBeat = BeatMath::nearestBoundaryBeat(curBeat, divBeats);
+        if (nearestBeat > curBeat + 1e-6)
+        {
+            player->scheduleQuantizedAction(TrackSource::QuantizedSlot::LoopIn, nearestBeat, 0.0);
+            if (onPendingActionChanged) onPendingActionChanged();
+            return;
+        }
+        // Slightly late press: place loop-in at the nearest beat behind playhead immediately.
+        const double inSecs = juce::jlimit(0.0, len, BeatMath::beatToSeconds(nearestBeat, grid));
+        const double outRel = player->getLoopOutRelative();
+        const double outSecs = (outRel > 0.0 && len > 0.0) ? outRel * len : -1.0;
+        if (outSecs > inSecs)
+            player->setLoop(inSecs, outSecs, player->isLooping());
+        else
+            player->setLoop(inSecs, -1.0, false);
+        if (onSaveHotCues) onSaveHotCues();
+        return;
+    }
+
+    if (! player->isPlaying() && grid.isValid() && divBeats > 0.0)
+    {
+        const double inSecs = juce::jlimit(0.0, len, BeatMath::nearestBoundarySeconds(curSecs, grid.bpm, grid.firstBeatSecs, 1.0));
+        player->setPosition(inSecs);
+    }
+
+    player->setLoopIn();
+    if (onSaveHotCues) onSaveHotCues();
 }
 
 void DeckController::handleLoopOut()
 {
-    Action a; a.id = ActionId::LoopOut; a.deck = deckIndex;
-    queueOrExecute(a);
+    if (player == nullptr || ! player->isLoaded()) return;
+
+    const double divBeats = getQuantizeIntervalBeats();
+    const auto grid = player->getGridSnapshot();
+    const double curSecs = player->getCurrentPositionSeconds();
+    const double len = player->getLengthInSeconds();
+
+    if (player->isPlaying() && grid.isValid() && divBeats > 0.0)
+    {
+        const double curBeat = BeatMath::secondsToBeat(curSecs, grid);
+        const double nearestBeat = BeatMath::nearestBoundaryBeat(curBeat, divBeats);
+        if (nearestBeat > curBeat + 1e-6)
+        {
+            player->scheduleQuantizedAction(TrackSource::QuantizedSlot::LoopOut, nearestBeat, 0.0);
+            if (onPendingActionChanged) onPendingActionChanged();
+            return;
+        }
+
+        // Plan 09 (H22): pressed slightly late -> set loop-out at the nearest
+        // beat behind playhead and jump back right away by the overshoot amount.
+        const double inRel = player->getLoopInRelative();
+        if (inRel >= 0.0 && len > 0.0)
+        {
+            const double inSecs  = inRel * len;
+            const double outSecs = BeatMath::beatToSeconds(nearestBeat, grid);
+            const double overshoot = juce::jmax(0.0, curSecs - outSecs);
+            if (outSecs > inSecs + 0.005)
+            {
+                player->setLoop(inSecs, outSecs, true);
+                const double jumpTarget = juce::jlimit(inSecs, outSecs - 0.001, inSecs + overshoot);
+                player->setPosition(jumpTarget);
+                if (onAfterJump) onAfterJump();
+                if (onSaveHotCues) onSaveHotCues();
+                return;
+            }
+        }
+    }
+
+    player->setLoopOut();
+    if (onAfterJump) onAfterJump();
+    if (onSaveHotCues) onSaveHotCues();
 }
 
 void DeckController::handleReloop()
 {
     if (player == nullptr) return;
     player->toggleReloop();
+    if (onAfterJump) onAfterJump();
     if (onSaveHotCues) onSaveHotCues();
 }
 
 void DeckController::handleLoopHalve()
 {
-    Action a; a.id = ActionId::LoopHalve; a.deck = deckIndex;
-    queueOrExecute(a);
+    // Plan 09 table: Loop x1/2 is always immediate, start stays fixed.
+    if (player == nullptr) return;
+    player->halveLoop();
+    if (onSaveHotCues) onSaveHotCues();
 }
 
 void DeckController::handleLoopDouble()
 {
-    Action a; a.id = ActionId::LoopDouble; a.deck = deckIndex;
-    queueOrExecute(a);
+    // Plan 09 table: Loop x2 is always immediate, start stays fixed.
+    if (player == nullptr) return;
+    player->doubleLoop();
+    if (onSaveHotCues) onSaveHotCues();
 }
 
 void DeckController::handleLoopClear()
@@ -403,26 +539,51 @@ void DeckController::handleLoopClear()
     if (onSaveHotCues) onSaveHotCues();
 }
 
+void DeckController::moveLoop(double beats)
+{
+    if (player == nullptr || ! player->isLoaded()) return;
+    player->moveLoopBeats(beats);
+    if (onSaveHotCues) onSaveHotCues();
+}
+
 void DeckController::handleAutoLoop(int beats)
 {
-    if (player == nullptr || beats <= 0) return;
-    const double bpm = player->getDetectedBpm();
+    if (player == nullptr || beats <= 0 || ! player->isLoaded()) return;
+    const auto grid = player->getGridSnapshot();
     const double len = player->getLengthInSeconds();
-    if (bpm <= 0.0 || len <= 0.0) return;
+    if (! grid.isValid() || len <= 0.0) return;
 
-    const double loopDurSecs = beats * (60.0 / bpm);
-    const double curSecs = player->getPositionRelative() * len;
-    player->setLoopIn();
-    player->setPositionRelative(juce::jlimit(0.0, 1.0, (curSecs + loopDurSecs) / len));
-    player->setLoopOut();
-    player->setPositionRelative(juce::jlimit(0.0, 1.0, curSecs / len));
+    const double curSecs = player->getCurrentPositionSeconds();
+    const double divBeats = getQuantizeIntervalBeats();
+    const double inSecs = (divBeats > 0.0)
+        ? juce::jlimit(0.0, len, BeatMath::nearestBoundarySeconds(curSecs, grid.bpm, grid.firstBeatSecs, divBeats))
+        : curSecs;
+    const double loopDurSecs = beats * BeatMath::secondsPerBeat(grid.bpm);
+    const double outSecs = juce::jlimit(inSecs + 0.005, len, inSecs + loopDurSecs);
+
+    player->setLoop(inSecs, outSecs, true);
+    if (onAfterJump) onAfterJump();
     if (onSaveHotCues) onSaveHotCues();
 }
 
 void DeckController::handleBeatJump(int beats)
 {
-    Action a; a.id = ActionId::BeatJump; a.deck = deckIndex; a.index = beats;
-    queueOrExecute(a);
+    if (player == nullptr || ! player->isLoaded()) return;
+
+    const double divBeats = getQuantizeIntervalBeats();
+    const auto grid = player->getGridSnapshot();
+    if (player->isPlaying() && grid.isValid() && divBeats > 0.0)
+    {
+        const double curSecs = player->getCurrentPositionSeconds();
+        const double curBeat = BeatMath::secondsToBeat(curSecs, grid);
+        const double targetBeat = BeatMath::nextBoundaryBeat(curBeat, divBeats);
+        player->scheduleQuantizedAction(TrackSource::QuantizedSlot::BeatJump, targetBeat, (double) beats);
+        if (onPendingActionChanged) onPendingActionChanged();
+        return;
+    }
+
+    player->beatJump(beats);
+    if (onAfterJump) onAfterJump();
 }
 
 void DeckController::handleJog(double deltaSeconds, bool shiftFast)
@@ -498,12 +659,20 @@ void DeckController::handleNudge(double direction, bool pressed)
     if (pressed)
     {
         const double dir = juce::jlimit(-1.0, 1.0, direction);
+        // Plan 09 (H21): nudging a synced deck shifts its target phase offset
+        // so the PLL keeps the new position instead of pulling it back.
+        if (queryIsSynced && queryIsSynced() && onNudgePhaseOffsetBeats)
+        {
+            onNudgePhaseOffsetBeats(dir * 0.05);
+            return;
+        }
         const double nudged = juce::jmax(0.5, tempoRatio * (1.0 + dir * kNudgeAmount));
         player->setSpeed(nudged);
     }
     else
     {
-        player->setSpeed(tempoRatio);
+        if (! (queryIsSynced && queryIsSynced()))
+            player->setSpeed(tempoRatio);
     }
 }
 
@@ -607,52 +776,56 @@ void DeckController::clearPendingAction() noexcept
 
 bool DeckController::isActionPending(ActionId id, int index) const noexcept
 {
+    if (player != nullptr)
+    {
+        if (id == ActionId::HotCue && player->isQuantizedSlotPending(TrackSource::QuantizedSlot::Jump))
+            return true;
+        if (id == ActionId::LoopIn && player->isQuantizedSlotPending(TrackSource::QuantizedSlot::LoopIn))
+            return true;
+        if (id == ActionId::LoopOut && player->isQuantizedSlotPending(TrackSource::QuantizedSlot::LoopOut))
+            return true;
+        if (id == ActionId::BeatJump && player->isQuantizedSlotPending(TrackSource::QuantizedSlot::BeatJump))
+            return true;
+    }
     return pendingAction.valid
         && pendingAction.action.id == id
         && pendingAction.action.index == index;
 }
 
+double DeckController::getQuantizeIntervalBeats() const noexcept
+{
+    return BeatMath::quantizeComboIdToBeats(quantizeIndex);
+}
+
 double DeckController::getQuantizeIntervalSecs() const
 {
-    if (player == nullptr || quantizeIndex <= 1) return 0.0;
-    const double bpm = player->getDetectedBpm();
-    if (bpm <= 0.0) return 0.0;
-    const double beatSecs = 60.0 / bpm;
-    switch (quantizeIndex)
-    {
-        case 2: return beatSecs;        // 1 beat
-        case 3: return beatSecs * 0.5;  // 1/2 beat
-        case 4: return beatSecs * 0.25; // 1/4 beat
-        case 5: return beatSecs * 0.125;// 1/8 beat
-        default: return 0.0;
-    }
+    if (player == nullptr) return 0.0;
+    const double beats = getQuantizeIntervalBeats();
+    if (beats <= 0.0) return 0.0;
+    const auto grid = player->getGridSnapshot();
+    if (! grid.isValid()) return 0.0;
+    return beats * BeatMath::secondsPerBeat(grid.bpm);
 }
 
 double DeckController::getNextQuantizeBoundarySecs(double currentSecs) const
 {
-    const double interval = getQuantizeIntervalSecs();
-    if (interval <= 0.0 || player == nullptr) return currentSecs;
+    const double divBeats = getQuantizeIntervalBeats();
+    if (divBeats <= 0.0 || player == nullptr) return currentSecs;
 
-    const auto& grid = player->getBeatGrid();
-    const double offset = grid.gridOffsetSecs;
-    const double relative = currentSecs - offset;
-    const double steps = std::floor(relative / interval) + 1.0;
-    const double boundary = offset + steps * interval;
-    return juce::jmax(currentSecs, boundary);
+    const auto grid = player->getGridSnapshot();
+    if (! grid.isValid()) return currentSecs;
+    return juce::jmax(currentSecs, BeatMath::nextBoundarySeconds(currentSecs, grid.bpm, grid.firstBeatSecs, divBeats));
 }
 
 double DeckController::snapToNearestBeatRel(double relPos) const
 {
     if (player == nullptr) return relPos;
     const double len = player->getLengthInSeconds();
-    const double bpm = player->getDetectedBpm();
-    if (len <= 0.0 || bpm <= 0.0) return relPos;
+    const auto grid = player->getGridSnapshot();
+    if (len <= 0.0 || ! grid.isValid()) return relPos;
 
-    const auto& grid = player->getBeatGrid();
-    const double beatSecs = 60.0 / bpm;
     const double curSecs = relPos * len;
-    const double n = std::round((curSecs - grid.gridOffsetSecs) / beatSecs);
-    const double snapped = grid.gridOffsetSecs + n * beatSecs;
+    const double snapped = BeatMath::nearestBoundarySeconds(curSecs, grid.bpm, grid.firstBeatSecs, 1.0);
     return juce::jlimit(0.0, 1.0, snapped / len);
 }
 

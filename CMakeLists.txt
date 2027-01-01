@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(juceDjApp VERSION 0.9.14 LANGUAGES C CXX)
+project(juceDjApp VERSION 0.9.15 LANGUAGES C CXX)
 
 # Use modern C++ by default
 set(CMAKE_CXX_STANDARD 17)
@@ -65,7 +65,7 @@ juce_add_gui_app(juceDjApp
     COMPANY_COPYRIGHT "Copyright (c) 2025 Pro-Grammer"
     COMPANY_WEBSITE "https://pro-grammer.de"
     COMPANY_EMAIL "info@pro-grammer.de"
-    VERSION "0.9.14"
+    VERSION "0.9.15"
     ICON_BIG "${CMAKE_SOURCE_DIR}/assets/logo.png")
 
 # Generate the JUCE aggregated header for the top-level app target so

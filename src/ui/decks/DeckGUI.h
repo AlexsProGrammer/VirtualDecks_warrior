@@ -287,6 +287,9 @@ public:
 
 	/// Persist hot cue and loop metadata for the currently loaded track.
 	void saveHotCuesToCache();
+	void scheduleSaveHotCues() noexcept;
+	bool   pendingCacheSave = false;
+	double pendingCacheSaveAtSecs = 0.0;
 
 	/// Whether the deck should start at the first hot cue on load.
 	bool startAtFirstHotCueSetting = false;

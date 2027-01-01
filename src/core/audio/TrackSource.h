@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include "../analysis/BeatMath.h"
 #include "TrackBuffer.h"
 
 /**
@@ -34,6 +35,18 @@ public:
 	static constexpr double kJumpFadeMs      = 4.0;
 	static constexpr double kLoopFadeMs      = 3.0;
 	static constexpr int    kRetireCapacity  = 16;
+	static constexpr double kMinLoopBeats    = 1.0 / 32.0;
+	static constexpr double kMaxLoopBeats    = 64.0;
+
+	/// Per-type waiting quantized action slots (so a loop-out never cancels a hot cue).
+	enum class QuantizedSlot : int
+	{
+		Jump     = 0,
+		LoopIn   = 1,
+		LoopOut  = 2,
+		BeatJump = 3,
+		Count    = 4
+	};
 
 	TrackSource() noexcept = default;
 	~TrackSource() override = default;
@@ -75,6 +88,10 @@ public:
 		const int   numSrcCh  = src.getNumChannels();
 		const auto  trackLen  = activeBuffer->lengthInSamples;
 
+		// Check if a new immutable beat-grid snapshot arrived; if so, recompute
+		// any pending quantized action target samples against the new grid.
+		refreshPendingTargetsIfGridChanged();
+
 		const float playFadeStep = playFadeSamples > 0 ? 1.0f / (float) playFadeSamples : 1.0f;
 		const float jumpFadeStep = jumpFadeSamples > 0 ? 1.0f / (float) jumpFadeSamples : 1.0f;
 
@@ -88,6 +105,10 @@ public:
 					outBuf->getWritePointer(ch, startOff)[i] = 0.0f;
 				continue;
 			}
+
+			// Fire any sample-exact quantized actions whose targetSample is reached.
+			if (playing)
+				fireDueQuantizedActions(samplePos);
 
 			// Stop cleanly if we reached the end of the track.
 			if (samplePos >= trackLen)
@@ -310,6 +331,17 @@ public:
 		}
 
 		samplePos = target;
+
+		// Plan 09: jumping outside an active loop ends it; jumping inside keeps it.
+		if (loopActive && loopInSample >= 0 && loopOutSample > loopInSample)
+		{
+			if (target < loopInSample || target >= loopOutSample)
+				loopActive = false;
+		}
+
+		// Recalculate pending quantized action targets after a jump.
+		recalculatePendingTargets();
+
 		publishState();
 	}
 
@@ -349,6 +381,29 @@ public:
 		publishState();
 	}
 
+	void setLoop(double inSecs, double outSecs, bool active) noexcept
+	{
+		swapPendingBuffer();
+		const double sr = currentBufferSampleRate();
+		const int64_t trackLen = activeBuffer != nullptr ? activeBuffer->lengthInSamples : 0;
+		if (inSecs < 0.0 || outSecs <= inSecs || sr <= 0.0)
+		{
+			clearLoop();
+			return;
+		}
+		int64_t inS  = juce::jlimit<int64_t>(0, trackLen, (int64_t) std::llround(inSecs * sr));
+		int64_t outS = juce::jlimit<int64_t>(0, trackLen, (int64_t) std::llround(outSecs * sr));
+		const int64_t minLoop = juce::jmax<int64_t>(1, (int64_t) std::llround(0.005 * sr));
+		if (outS - inS >= minLoop)
+		{
+			loopInSample  = inS;
+			loopOutSample = outS;
+			loopActive    = active;
+			// Plan 09 (H9, M6): never move samplePos when restoring/setting a loop!
+			publishState();
+		}
+	}
+
 	void toggleReloop() noexcept
 	{
 		swapPendingBuffer();
@@ -365,7 +420,15 @@ public:
 		swapPendingBuffer();
 		if (loopInSample < 0 || loopOutSample <= loopInSample)
 			return;
-		const int64_t halfLen = juce::jmax<int64_t>(1, (loopOutSample - loopInSample) / 2);
+		const double sr = currentBufferSampleRate();
+		int64_t minLen = 1;
+		if (const auto* g = loadGridSnapshot(); g != nullptr && g->isValid() && sr > 0.0)
+		{
+			const double spb = BeatMath::secondsPerBeat(g->bpm);
+			minLen = juce::jmax<int64_t>(1, (int64_t) std::llround(kMinLoopBeats * spb * sr));
+		}
+		const int64_t curLen  = loopOutSample - loopInSample;
+		const int64_t halfLen = juce::jmax<int64_t>(minLen, curLen / 2);
 		loopOutSample = loopInSample + halfLen;
 		if (loopActive && samplePos >= loopOutSample)
 			samplePos = loopInSample;
@@ -377,9 +440,44 @@ public:
 		swapPendingBuffer();
 		if (loopInSample < 0 || loopOutSample <= loopInSample)
 			return;
+		const double sr = currentBufferSampleRate();
 		const int64_t trackLen = activeBuffer != nullptr ? activeBuffer->lengthInSamples : 0;
-		const int64_t newOut   = loopInSample + (loopOutSample - loopInSample) * 2;
-		loopOutSample = juce::jmin(newOut, trackLen);
+		int64_t maxLen = trackLen;
+		if (const auto* g = loadGridSnapshot(); g != nullptr && g->isValid() && sr > 0.0)
+		{
+			const double spb = BeatMath::secondsPerBeat(g->bpm);
+			maxLen = juce::jmin<int64_t>(trackLen, (int64_t) std::llround(kMaxLoopBeats * spb * sr));
+		}
+		const int64_t curLen    = loopOutSample - loopInSample;
+		const int64_t targetLen = juce::jmin<int64_t>(curLen * 2, maxLen);
+		loopOutSample = juce::jmin<int64_t>(loopInSample + targetLen, trackLen);
+		publishState();
+	}
+
+	void moveLoopBySeconds(double deltaSecs) noexcept
+	{
+		swapPendingBuffer();
+		if (loopInSample < 0 || loopOutSample <= loopInSample)
+			return;
+		const double sr = currentBufferSampleRate();
+		const int64_t trackLen = activeBuffer != nullptr ? activeBuffer->lengthInSamples : 0;
+		const int64_t deltaSamps = (int64_t) std::llround(deltaSecs * sr);
+		const int64_t loopLen    = loopOutSample - loopInSample;
+		int64_t newIn = juce::jlimit<int64_t>(0, juce::jmax<int64_t>(0, trackLen - loopLen), loopInSample + deltaSamps);
+		const int64_t actualShift = newIn - loopInSample;
+		loopInSample  = newIn;
+		loopOutSample = newIn + loopLen;
+		if (loopActive && actualShift != 0)
+		{
+			int64_t nextPos = juce::jlimit<int64_t>(loopInSample, loopOutSample - 1, samplePos + actualShift);
+			if (playing && nextPos != samplePos && jumpFadeSamples > 0)
+			{
+				jumpOldPos          = samplePos;
+				jumpFade            = 0.0f;
+				jumpCrossfadeActive = true;
+			}
+			samplePos = nextPos;
+		}
 		publishState();
 	}
 
@@ -389,6 +487,50 @@ public:
 		loopOutSample = -1;
 		loopActive    = false;
 		publishState();
+	}
+
+	//==============================================================================
+	// Immutable beat-grid snapshot & sample-exact quantized actions (Plan 09)
+
+	void setGridSnapshotSource(const std::atomic<const BeatGridSnapshot*>* src) noexcept
+	{
+		gridSnapshotSource = src;
+	}
+
+	void scheduleQuantizedAction(QuantizedSlot slot, double targetBeat, double param) noexcept
+	{
+		const int idx = (int) slot;
+		if (idx < 0 || idx >= (int) QuantizedSlot::Count)
+			return;
+		auto& s = pendingSlots[(size_t) idx];
+		s.valid      = true;
+		s.slot       = slot;
+		s.targetBeat = targetBeat;
+		s.param      = param;
+		s.targetSample = computeTargetSample(targetBeat);
+		publishPendingMask();
+	}
+
+	void cancelQuantizedAction(int slotIdx) noexcept
+	{
+		if (slotIdx < 0)
+		{
+			for (auto& s : pendingSlots)
+				s.valid = false;
+		}
+		else if (slotIdx < (int) QuantizedSlot::Count)
+		{
+			pendingSlots[(size_t) slotIdx].valid = false;
+		}
+		publishPendingMask();
+	}
+
+	bool isPendingSlotActive(QuantizedSlot slot) const noexcept
+	{
+		const int idx = (int) slot;
+		if (idx < 0 || idx >= (int) QuantizedSlot::Count)
+			return false;
+		return (publishedPendingMask.load(std::memory_order_acquire) & (1u << idx)) != 0u;
 	}
 
 	/**
@@ -419,6 +561,9 @@ public:
 		loopInSample        = -1;
 		loopOutSample       = -1;
 		loopActive          = false;
+		for (auto& s : pendingSlots)
+			s.valid = false;
+		publishPendingMask();
 
 		updateFadeLengths();
 		publishState();
@@ -528,6 +673,166 @@ private:
 		}
 	}
 
+	struct ScheduledAction
+	{
+		bool          valid        = false;
+		QuantizedSlot slot         = QuantizedSlot::Jump;
+		double        targetBeat   = 0.0;
+		double        param        = 0.0;
+		int64_t       targetSample = -1;
+	};
+
+	const BeatGridSnapshot* loadGridSnapshot() const noexcept
+	{
+		return gridSnapshotSource != nullptr
+			? gridSnapshotSource->load(std::memory_order_acquire)
+			: nullptr;
+	}
+
+	int64_t computeTargetSample(double targetBeat) const noexcept
+	{
+		const auto* g = loadGridSnapshot();
+		const double sr = currentBufferSampleRate();
+		if (g == nullptr || ! g->isValid() || sr <= 0.0)
+			return -1;
+		const double targetSecs = BeatMath::beatToSeconds(targetBeat, *g);
+		return (int64_t) std::llround(targetSecs * sr);
+	}
+
+	void refreshPendingTargetsIfGridChanged() noexcept
+	{
+		const auto* g = loadGridSnapshot();
+		const uint64_t ver = (g != nullptr) ? g->version : 0;
+		if (ver == lastObservedGridVersion)
+			return;
+		lastObservedGridVersion = ver;
+		recalculatePendingTargets();
+	}
+
+	void recalculatePendingTargets() noexcept
+	{
+		for (auto& s : pendingSlots)
+		{
+			if (! s.valid)
+				continue;
+			s.targetSample = computeTargetSample(s.targetBeat);
+		}
+	}
+
+	void publishPendingMask() noexcept
+	{
+		uint32_t mask = 0;
+		for (size_t i = 0; i < pendingSlots.size(); ++i)
+		{
+			if (pendingSlots[i].valid)
+				mask |= (1u << i);
+		}
+		publishedPendingMask.store(mask, std::memory_order_release);
+	}
+
+	void fireDueQuantizedActions(int64_t currentSamplePos) noexcept
+	{
+		bool changed = false;
+		for (auto& s : pendingSlots)
+		{
+			if (! s.valid || s.targetSample < 0)
+				continue;
+			if (currentSamplePos < s.targetSample)
+				continue;
+
+			const auto   slot  = s.slot;
+			const double param = s.param;
+			s.valid = false;
+			changed = true;
+
+			switch (slot)
+			{
+				case QuantizedSlot::Jump:
+				{
+					const double sr = currentBufferSampleRate();
+					const int64_t trackLen = activeBuffer != nullptr ? activeBuffer->lengthInSamples : 0;
+					int64_t target = juce::jlimit<int64_t>(0, trackLen, (int64_t) std::llround(param * sr));
+					if (playing && target != samplePos && jumpFadeSamples > 0)
+					{
+						jumpOldPos          = samplePos;
+						jumpFade            = 0.0f;
+						jumpCrossfadeActive = true;
+					}
+					samplePos = target;
+					if (loopActive && loopInSample >= 0 && loopOutSample > loopInSample)
+					{
+						if (target < loopInSample || target >= loopOutSample)
+							loopActive = false;
+					}
+					break;
+				}
+				case QuantizedSlot::LoopIn:
+					loopInSample = s.targetSample;
+					if (loopOutSample >= 0 && loopInSample >= loopOutSample)
+					{
+						loopOutSample = -1;
+						loopActive    = false;
+					}
+					break;
+				case QuantizedSlot::LoopOut:
+					if (loopInSample >= 0 && s.targetSample > loopInSample)
+					{
+						const int64_t minLoop = juce::jmax<int64_t>(1, (int64_t) std::llround(0.005 * currentBufferSampleRate()));
+						if (s.targetSample - loopInSample >= minLoop)
+						{
+							loopOutSample = s.targetSample;
+							loopActive    = true;
+							// Wrap immediately into the loop at the exact boundary sample.
+							if (playing && samplePos >= loopOutSample)
+							{
+								if (jumpFadeSamples > 0)
+								{
+									jumpOldPos          = samplePos;
+									jumpFade            = 0.0f;
+									jumpCrossfadeActive = true;
+								}
+								samplePos = loopInSample;
+							}
+						}
+					}
+					break;
+				case QuantizedSlot::BeatJump:
+				{
+					const auto* g = loadGridSnapshot();
+					const double sr = currentBufferSampleRate();
+					if (g != nullptr && g->isValid() && sr > 0.0)
+					{
+						const double spb = BeatMath::secondsPerBeat(g->bpm);
+						const int64_t trackLen = activeBuffer != nullptr ? activeBuffer->lengthInSamples : 0;
+						const int64_t deltaSamps = (int64_t) std::llround(param * spb * sr);
+						int64_t target = juce::jlimit<int64_t>(0, trackLen, currentSamplePos + deltaSamps);
+						if (playing && target != samplePos && jumpFadeSamples > 0)
+						{
+							jumpOldPos          = samplePos;
+							jumpFade            = 0.0f;
+							jumpCrossfadeActive = true;
+						}
+						samplePos = target;
+						if (loopActive && loopInSample >= 0 && loopOutSample > loopInSample)
+						{
+							if (target < loopInSample || target >= loopOutSample)
+								loopActive = false;
+						}
+					}
+					break;
+				}
+				default:
+					break;
+			}
+		}
+
+		if (changed)
+		{
+			publishPendingMask();
+			publishState();
+		}
+	}
+
 	// Audio-thread state
 	const TrackBuffer* activeBuffer    = nullptr;
 	double             outputSampleRate = 44100.0;
@@ -546,6 +851,12 @@ private:
 	int64_t            loopOutSample   = -1;
 	bool               loopActive      = false;
 	int64_t            loopFadeSamples = 132;
+
+	// Plan 09: per-type quantized pending actions & immutable beat-grid snapshot
+	const std::atomic<const BeatGridSnapshot*>* gridSnapshotSource = nullptr;
+	uint64_t           lastObservedGridVersion = 0;
+	std::array<ScheduledAction, (size_t) QuantizedSlot::Count> pendingSlots {};
+	std::atomic<uint32_t> publishedPendingMask { 0 };
 
 	// Lock-free buffer handoff
 	std::atomic<const TrackBuffer*> pendingBuffer { nullptr };

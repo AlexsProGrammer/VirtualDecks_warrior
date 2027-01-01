@@ -1,19 +1,24 @@
 #include "BeatSyncManager.h"
+#ifndef VD_HEADLESS_TESTS
 #include "../../ui/decks/DeckGUI.h"
+#endif
 
 //==============================================================================
 
-BeatSyncManager::BeatSyncManager() {
+BeatSyncManager::BeatSyncManager()
+{
 	startTimer(kTimerIntervalMs);
 }
 
-BeatSyncManager::~BeatSyncManager() {
+BeatSyncManager::~BeatSyncManager()
+{
 	stopTimer();
 }
 
 //==============================================================================
 
-void BeatSyncManager::setDeck(int idx, DJAudioPlayer* player, DeckGUI* deckGUI) {
+void BeatSyncManager::setDeck(int idx, DJAudioPlayer* player, DeckGUI* deckGUI)
+{
 	if (idx < 0 || idx > 1) return;
 	players[idx]  = player;
 	deckGUIs[idx] = deckGUI;
@@ -21,20 +26,22 @@ void BeatSyncManager::setDeck(int idx, DJAudioPlayer* player, DeckGUI* deckGUI) 
 
 //==============================================================================
 
-BeatSyncManager::MasterDeck BeatSyncManager::getMaster() const {
+BeatSyncManager::MasterDeck BeatSyncManager::getMaster() const
+{
 	return currentMaster;
 }
 
-bool BeatSyncManager::isMaster(int deckIdx) const {
+bool BeatSyncManager::isMaster(int deckIdx) const
+{
 	if (deckIdx == 0) return currentMaster == MasterDeck::Deck1;
 	if (deckIdx == 1) return currentMaster == MasterDeck::Deck2;
 	return false;
 }
 
-void BeatSyncManager::setMaster(MasterDeck which) {
+void BeatSyncManager::setMaster(MasterDeck which)
+{
 	if (currentMaster == which) return;
 
-	// If the new master was previously a synced slave, disengage that first.
 	int newMasterIdx = -1;
 	if (which == MasterDeck::Deck1) newMasterIdx = 0;
 	else if (which == MasterDeck::Deck2) newMasterIdx = 1;
@@ -42,12 +49,22 @@ void BeatSyncManager::setMaster(MasterDeck which) {
 	if (newMasterIdx >= 0 && syncEngaged[newMasterIdx])
 		disengageSync(newMasterIdx);
 
+	// Clear stale "MASTER" status from previous master.
+	for (int i = 0; i < 2; ++i)
+	{
+		if (i != newMasterIdx && statusText[i] == "MASTER")
+			statusText[i] = "";
+	}
+
 	currentMaster = which;
+	if (newMasterIdx >= 0)
+		statusText[newMasterIdx] = "MASTER";
 
 	// Re-target any currently engaged slaves to the new master.
-	for (int i = 0; i < 2; ++i) {
+	for (int i = 0; i < 2; ++i)
+	{
 		if (syncEngaged[i] && i != newMasterIdx)
-			applySlaveSpeed(i);
+			applySlaveSpeed(i, 0.0);
 	}
 
 	refreshDeckUIs();
@@ -55,153 +72,260 @@ void BeatSyncManager::setMaster(MasterDeck which) {
 
 //==============================================================================
 
-bool BeatSyncManager::isSynced(int deckIdx) const {
+bool BeatSyncManager::isSynced(int deckIdx) const
+{
 	if (deckIdx < 0 || deckIdx > 1) return false;
 	return syncEngaged[deckIdx];
 }
 
-bool BeatSyncManager::engageSync(int slaveDeckIdx) {
+bool BeatSyncManager::engageSync(int slaveDeckIdx)
+{
 	if (slaveDeckIdx < 0 || slaveDeckIdx > 1) return false;
-	if (currentMaster == MasterDeck::None)    { statusText[slaveDeckIdx] = "NO MASTER"; refreshDeckUIs(); return false; }
-	if (isMaster(slaveDeckIdx))               { statusText[slaveDeckIdx] = "IS MASTER"; refreshDeckUIs(); return false; }
 
-	int mIdx = masterIndex();
-	if (mIdx < 0 || players[mIdx] == nullptr || players[slaveDeckIdx] == nullptr) {
-		statusText[slaveDeckIdx] = "ERROR";
+	// Plan 09 (H21): If there is no master, pick the other deck if it is
+	// playing; otherwise this deck becomes the master.
+	if (currentMaster == MasterDeck::None)
+	{
+		const int other = otherIndex(slaveDeckIdx);
+		if (players[other] != nullptr && players[other]->isLoaded() && players[other]->isPlaying())
+		{
+			setMaster(other == 0 ? MasterDeck::Deck1 : MasterDeck::Deck2);
+		}
+		else
+		{
+			setMaster(slaveDeckIdx == 0 ? MasterDeck::Deck1 : MasterDeck::Deck2);
+			return true;
+		}
+	}
+
+	if (isMaster(slaveDeckIdx))
+	{
+		statusText[slaveDeckIdx] = "MASTER";
 		refreshDeckUIs();
 		return false;
 	}
 
-	const auto& mGrid = players[mIdx]->getBeatGrid();
-	const auto& sGrid = players[slaveDeckIdx]->getBeatGrid();
-
-	if (!players[mIdx]->isLoaded() || !players[slaveDeckIdx]->isLoaded()) {
-		statusText[slaveDeckIdx] = "NOT LOADED";
-		refreshDeckUIs();
-		return false;
-	}
-	if (mGrid.bpm <= 0.0 || sGrid.bpm <= 0.0) {
+	const int mIdx = masterIndex();
+	if (mIdx < 0 || players[mIdx] == nullptr || players[slaveDeckIdx] == nullptr)
+	{
 		statusText[slaveDeckIdx] = "NO BPM";
 		refreshDeckUIs();
 		return false;
 	}
 
-	// Auto-resolve multiplier so ratio falls in the wider sync range.
+	if (! players[mIdx]->isLoaded() || ! players[slaveDeckIdx]->isLoaded())
+	{
+		statusText[slaveDeckIdx] = "NO BPM";
+		refreshDeckUIs();
+		return false;
+	}
+
+	const auto mGrid = players[mIdx]->getGridSnapshot();
+	const auto sGrid = players[slaveDeckIdx]->getGridSnapshot();
+
+	if (! mGrid.isValid() || ! sGrid.isValid())
+	{
+		statusText[slaveDeckIdx] = "NO BPM";
+		refreshDeckUIs();
+		return false;
+	}
+
+	// Auto-resolve multiplier using the single unified range [0.5, 2.0].
 	slaveMultiplier[slaveDeckIdx] = autoResolveMultiplier(mGrid.bpm, sGrid.bpm);
 
-	double ratio = computeSpeedRatio(slaveDeckIdx);
-	if (ratio < kSyncMinSpeed - 1e-9 || ratio > kSyncMaxSpeed + 1e-9) {
-		DBG("BeatSyncManager::engageSync: ratio out of sync range = " << ratio);
+	const double ratio = computeSpeedRatio(slaveDeckIdx);
+	if (ratio < kSyncMinSpeed - 1e-9 || ratio > kSyncMaxSpeed + 1e-9)
+	{
 		statusText[slaveDeckIdx] = "OUT OF RANGE";
 		refreshDeckUIs();
 		return false;
 	}
 
-	syncEngaged[slaveDeckIdx] = true;
-	statusText[slaveDeckIdx]  = "SYNCED";
+	syncEngaged[slaveDeckIdx]          = true;
+	phaseOffsetBeats[slaveDeckIdx]     = 0.0;
+	pendingBeatJumpAlign[slaveDeckIdx] = false;
+	statusText[slaveDeckIdx]           = tempoOnly[slaveDeckIdx] ? "TEMPO" : "SYNCED";
 
-	applySlaveSpeed(slaveDeckIdx);
-	phaseAlignSlave(slaveDeckIdx);
-	// Re-align once on the next timer tick to compensate for any latency in
-	// the resampler picking up the new ratio.
-	pendingRealign[slaveDeckIdx] = true;
+	applySlaveSpeed(slaveDeckIdx, 0.0);
+
+	if (! tempoOnly[slaveDeckIdx])
+	{
+		phaseAlignSlave(slaveDeckIdx);
+		pendingRealign[slaveDeckIdx] = true;
+	}
+
 	refreshDeckUIs();
 	return true;
 }
 
-void BeatSyncManager::disengageSync(int slaveDeckIdx) {
+void BeatSyncManager::disengageSync(int slaveDeckIdx)
+{
 	if (slaveDeckIdx < 0 || slaveDeckIdx > 1) return;
-	if (!syncEngaged[slaveDeckIdx]) return;
+	if (! syncEngaged[slaveDeckIdx]) return;
 
-	syncEngaged[slaveDeckIdx]      = false;
-	lastAppliedSpeed[slaveDeckIdx] = 0.0;
-	pendingRealign[slaveDeckIdx]   = false;
-	statusText[slaveDeckIdx]       = "";
+	syncEngaged[slaveDeckIdx]          = false;
+	lastAppliedSpeed[slaveDeckIdx]     = 0.0;
+	lastPhaseErrorMs[slaveDeckIdx]     = 0.0;
+	pendingRealign[slaveDeckIdx]       = false;
+	pendingBeatJumpAlign[slaveDeckIdx] = false;
+	phaseOffsetBeats[slaveDeckIdx]     = 0.0;
+	statusText[slaveDeckIdx]           = isMaster(slaveDeckIdx) ? "MASTER" : "";
 	refreshDeckUIs();
 }
 
 //==============================================================================
 
-double BeatSyncManager::getSlaveMultiplier(int deckIdx) const {
+double BeatSyncManager::getSlaveMultiplier(int deckIdx) const
+{
 	if (deckIdx < 0 || deckIdx > 1) return 1.0;
 	return slaveMultiplier[deckIdx];
 }
 
-void BeatSyncManager::setSlaveMultiplier(int deckIdx, double mult) {
+void BeatSyncManager::setSlaveMultiplier(int deckIdx, double mult)
+{
 	if (deckIdx < 0 || deckIdx > 1) return;
 	if (mult != 0.5 && mult != 1.0 && mult != 2.0) return;
 
 	slaveMultiplier[deckIdx] = mult;
 
-	if (syncEngaged[deckIdx]) {
-		double ratio = computeSpeedRatio(deckIdx);
-		if (ratio < kSyncMinSpeed - 1e-9 || ratio > kSyncMaxSpeed + 1e-9) {
+	if (syncEngaged[deckIdx])
+	{
+		const double ratio = computeSpeedRatio(deckIdx);
+		if (ratio < kSyncMinSpeed - 1e-9 || ratio > kSyncMaxSpeed + 1e-9)
+		{
 			statusText[deckIdx] = "OUT OF RANGE";
 		}
-		else {
-			statusText[deckIdx] = "SYNCED";
-			applySlaveSpeed(deckIdx);
-			phaseAlignSlave(deckIdx);
+		else
+		{
+			statusText[deckIdx] = tempoOnly[deckIdx] ? "TEMPO" : "SYNCED";
+			applySlaveSpeed(deckIdx, 0.0);
+			if (! tempoOnly[deckIdx])
+				phaseAlignSlave(deckIdx);
 		}
 	}
 	refreshDeckUIs();
 }
 
+void BeatSyncManager::setTempoOnly(int deckIdx, bool enabled)
+{
+	if (deckIdx < 0 || deckIdx > 1) return;
+	tempoOnly[deckIdx] = enabled;
+	if (syncEngaged[deckIdx])
+		statusText[deckIdx] = enabled ? "TEMPO" : "SYNCED";
+	refreshDeckUIs();
+}
+
+bool BeatSyncManager::isTempoOnly(int deckIdx) const
+{
+	if (deckIdx < 0 || deckIdx > 1) return false;
+	return tempoOnly[deckIdx];
+}
+
+void BeatSyncManager::nudgePhaseOffsetBeats(int deckIdx, double deltaBeats)
+{
+	if (deckIdx < 0 || deckIdx > 1) return;
+	if (! std::isfinite(deltaBeats)) return;
+	phaseOffsetBeats[deckIdx] += deltaBeats;
+}
+
+double BeatSyncManager::getPhaseOffsetBeats(int deckIdx) const
+{
+	if (deckIdx < 0 || deckIdx > 1) return 0.0;
+	return phaseOffsetBeats[deckIdx];
+}
+
+void BeatSyncManager::setDeckLatencyMs(int deckIdx, double ms)
+{
+	if (deckIdx < 0 || deckIdx > 1) return;
+	deckLatencyMs[deckIdx] = std::isfinite(ms) ? ms : 0.0;
+}
+
+double BeatSyncManager::getDeckLatencyMs(int deckIdx) const
+{
+	if (deckIdx < 0 || deckIdx > 1) return 0.0;
+	return deckLatencyMs[deckIdx];
+}
+
 //==============================================================================
 
-double BeatSyncManager::getTargetBpm(int deckIdx) const {
+double BeatSyncManager::getTargetBpm(int deckIdx) const
+{
 	if (deckIdx < 0 || deckIdx > 1) return 0.0;
-	if (!syncEngaged[deckIdx])      return 0.0;
-	int mIdx = masterIndex();
+	if (! syncEngaged[deckIdx])     return 0.0;
+	const int mIdx = masterIndex();
 	if (mIdx < 0 || players[mIdx] == nullptr) return 0.0;
 	return players[mIdx]->getCurrentBpm();
 }
 
-juce::String BeatSyncManager::getStatus(int deckIdx) const {
+juce::String BeatSyncManager::getStatus(int deckIdx) const
+{
 	if (deckIdx < 0 || deckIdx > 1) return {};
 	return statusText[deckIdx];
 }
 
+double BeatSyncManager::getPhaseErrorMs(int deckIdx) const
+{
+	if (deckIdx < 0 || deckIdx > 1) return 0.0;
+	return lastPhaseErrorMs[deckIdx];
+}
+
 //==============================================================================
 
-void BeatSyncManager::onTrackLoaded(int deckIdx) {
+void BeatSyncManager::onTrackLoaded(int deckIdx)
+{
 	if (deckIdx < 0 || deckIdx > 1) return;
 
-	// New track on this deck: any sync involving it is invalidated.
 	if (syncEngaged[deckIdx])
 		disengageSync(deckIdx);
 
-	// If this deck is the master, the other deck's sync target changed -
-	// disengage to avoid stale lock at the wrong BPM.
-	if (isMaster(deckIdx)) {
-		int slave = otherIndex(deckIdx);
-		if (syncEngaged[slave])
-			disengageSync(slave);
+	// Plan 09 (H21): if the master is replaced, hand mastership to the other
+	// playing deck (keeping its tempo) instead of dropping sync blindly.
+	if (isMaster(deckIdx))
+	{
+		const int other = otherIndex(deckIdx);
+		if (players[other] != nullptr && players[other]->isLoaded() && players[other]->isPlaying())
+		{
+			setMaster(other == 0 ? MasterDeck::Deck1 : MasterDeck::Deck2);
+		}
+		else
+		{
+			if (syncEngaged[other])
+				disengageSync(other);
+			setMaster(MasterDeck::None);
+		}
 	}
 
-	slaveMultiplier[deckIdx]  = 1.0;
-	lastAppliedSpeed[deckIdx] = 0.0;
-	pendingRealign[deckIdx]   = false;
-	statusText[deckIdx]       = "";
+	slaveMultiplier[deckIdx]      = 1.0;
+	lastAppliedSpeed[deckIdx]     = 0.0;
+	lastPhaseErrorMs[deckIdx]     = 0.0;
+	phaseOffsetBeats[deckIdx]     = 0.0;
+	pendingRealign[deckIdx]       = false;
+	pendingBeatJumpAlign[deckIdx] = false;
+	statusText[deckIdx]           = isMaster(deckIdx) ? "MASTER" : "";
 	refreshDeckUIs();
 }
 
-void BeatSyncManager::onBpmUpdated(int deckIdx) {
+void BeatSyncManager::onBpmUpdated(int deckIdx)
+{
 	if (deckIdx < 0 || deckIdx > 1) return;
 
-	// If the slave was out-of-range, retry with new BPM.
-	if (syncEngaged[deckIdx] && statusText[deckIdx] == "OUT OF RANGE") {
-		int mIdx = masterIndex();
-		if (mIdx >= 0 && players[mIdx] != nullptr && players[deckIdx] != nullptr) {
-			double mb = players[mIdx]->getBeatGrid().bpm;
-			double sb = players[deckIdx]->getBeatGrid().bpm;
-			if (mb > 0.0 && sb > 0.0) {
-				slaveMultiplier[deckIdx] = autoResolveMultiplier(mb, sb);
-				double ratio = computeSpeedRatio(deckIdx);
-				if (ratio >= kSyncMinSpeed - 1e-9 && ratio <= kSyncMaxSpeed + 1e-9) {
-					statusText[deckIdx] = "SYNCED";
-					applySlaveSpeed(deckIdx);
-					phaseAlignSlave(deckIdx);
+	if (syncEngaged[deckIdx] && (statusText[deckIdx] == "OUT OF RANGE" || statusText[deckIdx] == "NO BPM"))
+	{
+		const int mIdx = masterIndex();
+		if (mIdx >= 0 && players[mIdx] != nullptr && players[deckIdx] != nullptr)
+		{
+			const auto mGrid = players[mIdx]->getGridSnapshot();
+			const auto sGrid = players[deckIdx]->getGridSnapshot();
+			if (mGrid.isValid() && sGrid.isValid())
+			{
+				slaveMultiplier[deckIdx] = autoResolveMultiplier(mGrid.bpm, sGrid.bpm);
+				const double ratio = computeSpeedRatio(deckIdx);
+				if (ratio >= kSyncMinSpeed - 1e-9 && ratio <= kSyncMaxSpeed + 1e-9)
+				{
+					statusText[deckIdx] = tempoOnly[deckIdx] ? "TEMPO" : "SYNCED";
+					applySlaveSpeed(deckIdx, 0.0);
+					if (! tempoOnly[deckIdx])
+						phaseAlignSlave(deckIdx);
 				}
 			}
 		}
@@ -209,137 +333,265 @@ void BeatSyncManager::onBpmUpdated(int deckIdx) {
 	refreshDeckUIs();
 }
 
+void BeatSyncManager::onAfterJump(int deckIdx)
+{
+	if (deckIdx < 0 || deckIdx > 1) return;
+	if (! syncEngaged[deckIdx] || tempoOnly[deckIdx]) return;
+	pendingBeatJumpAlign[deckIdx] = true;
+}
+
+void BeatSyncManager::realignIfSynced(int deckIdx)
+{
+	if (deckIdx < 0 || deckIdx > 1) return;
+	if (! syncEngaged[deckIdx] || tempoOnly[deckIdx]) return;
+	phaseAlignSlave(deckIdx);
+	pendingRealign[deckIdx]       = false;
+	pendingBeatJumpAlign[deckIdx] = false;
+}
+
 //==============================================================================
 
-void BeatSyncManager::timerCallback() {
-	int mIdx = masterIndex();
-	if (mIdx < 0) return;
+void BeatSyncManager::timerCallback()
+{
+	tickSync();
+}
 
-	// Push speed updates to engaged slaves whenever master's effective BPM
-	// (i.e. master's speed ratio) changes.
-	for (int i = 0; i < 2; ++i) {
-		if (i == mIdx)         continue;
-		if (!syncEngaged[i])   continue;
-		applySlaveSpeed(i);
-		if (pendingRealign[i]) {
+void BeatSyncManager::tickSync()
+{
+	checkMasterHandoff();
+
+	const int mIdx = masterIndex();
+	if (mIdx < 0 || players[mIdx] == nullptr)
+		return;
+
+	for (int i = 0; i < 2; ++i)
+	{
+		if (i == mIdx || ! syncEngaged[i] || players[i] == nullptr)
+			continue;
+
+		const bool bothPlaying = players[mIdx]->isPlaying() && players[i]->isPlaying();
+
+		if (pendingRealign[i])
+		{
 			pendingRealign[i] = false;
+			if (! tempoOnly[i])
+				phaseAlignSlave(i);
+		}
+
+		if (tempoOnly[i] || ! bothPlaying)
+		{
+			lastPhaseErrorMs[i] = 0.0;
+			applySlaveSpeed(i, 0.0);
+			continue;
+		}
+
+		// Measure phase error in master-time beats (scaled by slaveMultiplier).
+		const double errBeats = computePhaseErrorBeats(i, 1.0);
+		const double masterEffBpm = players[mIdx]->getCurrentBpm();
+		const double spb = BeatMath::secondsPerBeat(masterEffBpm);
+		const double errMs = errBeats * spb * 1000.0;
+		lastPhaseErrorMs[i] = errMs;
+
+		if (pendingBeatJumpAlign[i])
+		{
+			pendingBeatJumpAlign[i] = false;
 			phaseAlignSlave(i);
+			lastPhaseErrorMs[i] = 0.0;
+			applySlaveSpeed(i, 0.0);
+			if (statusText[i] != "SYNCED")
+			{
+				statusText[i] = "SYNCED";
+				refreshDeckUIs();
+			}
+			continue;
+		}
+
+		if (std::abs(errMs) > kDriftThresholdMs)
+		{
+			// Plan 09 (H21): > 30 ms drift -> show DRIFTING and jump once on the next beat
+			// instead of bending audibly for a long time.
+			if (statusText[i] != "DRIFTING")
+			{
+				statusText[i] = "DRIFTING";
+				refreshDeckUIs();
+			}
+			phaseAlignSlave(i);
+			applySlaveSpeed(i, 0.0);
+			continue;
+		}
+
+		// Small error (<= 30 ms): proportional PLL tempo correction capped at ±0.5 %.
+		// Negative errBeats means slave is behind master -> speed up slightly.
+		const double correction = juce::jlimit(-kMaxPhaseCorrectionFrac,
+		                                       kMaxPhaseCorrectionFrac,
+		                                       -errBeats * 0.25);
+		applySlaveSpeed(i, correction);
+
+		if (statusText[i] != "SYNCED")
+		{
+			statusText[i] = "SYNCED";
+			refreshDeckUIs();
+		}
+	}
+}
+
+void BeatSyncManager::checkMasterHandoff()
+{
+	const int mIdx = masterIndex();
+	if (mIdx < 0 || players[mIdx] == nullptr)
+		return;
+
+	// If the current master stopped while the other deck is playing, hand
+	// mastership to the playing deck and keep its current tempo.
+	if (! players[mIdx]->isPlaying())
+	{
+		const int other = otherIndex(mIdx);
+		if (players[other] != nullptr && players[other]->isLoaded() && players[other]->isPlaying())
+		{
+			setMaster(other == 0 ? MasterDeck::Deck1 : MasterDeck::Deck2);
 		}
 	}
 }
 
 //==============================================================================
 
-void BeatSyncManager::applySlaveSpeed(int slaveDeckIdx) {
+double BeatSyncManager::computePhaseErrorBeats(int slaveDeckIdx, double windowBeats) const
+{
+	const int mIdx = masterIndex();
+	if (mIdx < 0 || players[mIdx] == nullptr || players[slaveDeckIdx] == nullptr)
+		return 0.0;
+
+	const auto mGrid = players[mIdx]->getGridSnapshot();
+	const auto sGrid = players[slaveDeckIdx]->getGridSnapshot();
+	if (! mGrid.isValid() || ! sGrid.isValid())
+		return 0.0;
+
+	const double mLatSecs = deckLatencyMs[mIdx] * 0.001;
+	const double sLatSecs = deckLatencyMs[slaveDeckIdx] * 0.001;
+
+	const double mPosSecs = players[mIdx]->getCurrentPositionSeconds() - mLatSecs;
+	const double sPosSecs = players[slaveDeckIdx]->getCurrentPositionSeconds() - sLatSecs;
+
+	const double mult = slaveMultiplier[slaveDeckIdx] > 0.0 ? slaveMultiplier[slaveDeckIdx] : 1.0;
+
+	const double mBeats = BeatMath::secondsToBeat(mPosSecs, mGrid);
+	// Respect half/double multiplier: slave's raw beat rate relative to master is scaled by mult.
+	const double sBeatsEff = BeatMath::secondsToBeat(sPosSecs, sGrid) * mult - phaseOffsetBeats[slaveDeckIdx];
+
+	return BeatMath::signedPhaseError(sBeatsEff, mBeats, windowBeats);
+}
+
+void BeatSyncManager::applySlaveSpeed(int slaveDeckIdx, double correctionFrac)
+{
 	if (slaveDeckIdx < 0 || slaveDeckIdx > 1) return;
 	if (players[slaveDeckIdx] == nullptr)     return;
 
-	double ratio = computeSpeedRatio(slaveDeckIdx);
-	if (ratio <= 0.0) return;
+	const double baseRatio = computeSpeedRatio(slaveDeckIdx);
+	if (baseRatio <= 0.0) return;
 
-	if (ratio < kSyncMinSpeed - 1e-9 || ratio > kSyncMaxSpeed + 1e-9) {
-		// Stay engaged but flag - don't push out-of-range ratio to the audio engine.
-		if (statusText[slaveDeckIdx] != "OUT OF RANGE") {
+	if (baseRatio < kSyncMinSpeed - 1e-9 || baseRatio > kSyncMaxSpeed + 1e-9)
+	{
+		if (statusText[slaveDeckIdx] != "OUT OF RANGE")
+		{
 			statusText[slaveDeckIdx] = "OUT OF RANGE";
 			refreshDeckUIs();
 		}
 		return;
 	}
 
-	if (std::abs(ratio - lastAppliedSpeed[slaveDeckIdx]) < kSpeedEpsilon)
+	const double targetRatio = juce::jlimit(kSyncMinSpeed, kSyncMaxSpeed,
+	                                        baseRatio * (1.0 + correctionFrac));
+
+	if (std::abs(targetRatio - lastAppliedSpeed[slaveDeckIdx]) < kSpeedEpsilon)
 		return;
 
-	players[slaveDeckIdx]->setSpeed(ratio);
-	lastAppliedSpeed[slaveDeckIdx] = ratio;
-
-	if (statusText[slaveDeckIdx] != "SYNCED") {
-		statusText[slaveDeckIdx] = "SYNCED";
-		refreshDeckUIs();
-	}
+	players[slaveDeckIdx]->setSpeed(targetRatio);
+	lastAppliedSpeed[slaveDeckIdx] = targetRatio;
 }
 
 //==============================================================================
 
-void BeatSyncManager::phaseAlignSlave(int slaveDeckIdx) {
+void BeatSyncManager::phaseAlignSlave(int slaveDeckIdx)
+{
 	if (slaveDeckIdx < 0 || slaveDeckIdx > 1) return;
-	int mIdx = masterIndex();
-	if (mIdx < 0)                              return;
-	if (players[mIdx] == nullptr)              return;
-	if (players[slaveDeckIdx] == nullptr)      return;
+	const int mIdx = masterIndex();
+	if (mIdx < 0 || players[mIdx] == nullptr || players[slaveDeckIdx] == nullptr)
+		return;
 
-	const auto& mGrid = players[mIdx]->getBeatGrid();
-	const auto& sGrid = players[slaveDeckIdx]->getBeatGrid();
-	if (mGrid.bpm <= 0.0 || sGrid.bpm <= 0.0) return;
+	const auto mGrid = players[mIdx]->getGridSnapshot();
+	const auto sGrid = players[slaveDeckIdx]->getGridSnapshot();
+	if (! mGrid.isValid() || ! sGrid.isValid())
+		return;
 
-	double mLen = players[mIdx]->getLengthInSeconds();
-	double sLen = players[slaveDeckIdx]->getLengthInSeconds();
-	if (mLen <= 0.0 || sLen <= 0.0) return;
+	const double sLen = players[slaveDeckIdx]->getLengthInSeconds();
+	if (sLen <= 0.0)
+		return;
 
-	double mPosSecs = players[mIdx]->getPositionRelative() * mLen;
-	double sPosSecs = players[slaveDeckIdx]->getPositionRelative() * sLen;
+	const double mLatSecs = deckLatencyMs[mIdx] * 0.001;
+	const double sLatSecs = deckLatencyMs[slaveDeckIdx] * 0.001;
 
-	double N = (double)juce::jmax(1, snapBeats);
+	const double mPosSecs = players[mIdx]->getCurrentPositionSeconds() - mLatSecs;
+	const double sPosSecs = players[slaveDeckIdx]->getCurrentPositionSeconds() - sLatSecs;
 
-	double mBeats = (mPosSecs - mGrid.gridOffsetSecs) * mGrid.bpm / 60.0;
-	// Master phase within an N-beat window, normalised to [0, N).
-	double phi = std::fmod(mBeats, N);
-	if (phi < 0.0) phi += N;
+	const double N    = static_cast<double>(juce::jmax(1, snapBeats));
+	const double mult = slaveMultiplier[slaveDeckIdx] > 0.0 ? slaveMultiplier[slaveDeckIdx] : 1.0;
 
-	double sBeats = (sPosSecs - sGrid.gridOffsetSecs) * sGrid.bpm / 60.0;
-	double newSBeats = std::round((sBeats - phi) / N) * N + phi;
+	// Master phase in [0, N) beats, plus any user-nudged phase offset.
+	const double mBeats = BeatMath::secondsToBeat(mPosSecs, mGrid);
+	const double targetPhi = BeatMath::wrapPositive(mBeats + phaseOffsetBeats[slaveDeckIdx], N);
 
-	double newSPosSecs = sGrid.gridOffsetSecs + newSBeats * 60.0 / sGrid.bpm;
+	// Respect half/double multiplier: convert slave beats into master-equivalent beats.
+	const double sBeatsEff = BeatMath::secondsToBeat(sPosSecs, sGrid) * mult;
+	const double newSBeatsEff = std::round((sBeatsEff - targetPhi) / N) * N + targetPhi;
+	const double newSBeatsRaw = newSBeatsEff / mult;
+
+	double newSPosSecs = BeatMath::beatToSeconds(newSBeatsRaw, sGrid) + sLatSecs;
 
 	// If the snap landed before the start of the file, advance one window.
 	if (newSPosSecs < 0.0)
-		newSPosSecs += N * 60.0 / sGrid.bpm;
+		newSPosSecs += (N / mult) * BeatMath::secondsPerBeat(sGrid.bpm);
 
-	// Clamp into valid range.
-	if (newSPosSecs < 0.0)    newSPosSecs = 0.0;
-	if (newSPosSecs > sLen)   newSPosSecs = sLen - 1e-3;
-
-	players[slaveDeckIdx]->setPositionRelative(newSPosSecs / sLen);
+	newSPosSecs = juce::jlimit(0.0, juce::jmax(0.0, sLen - 1e-3), newSPosSecs);
+	players[slaveDeckIdx]->setPosition(newSPosSecs);
 }
 
 //==============================================================================
 
-double BeatSyncManager::computeSpeedRatio(int slaveDeckIdx) const {
+double BeatSyncManager::computeSpeedRatio(int slaveDeckIdx) const
+{
 	if (slaveDeckIdx < 0 || slaveDeckIdx > 1) return 0.0;
-	int mIdx = masterIndex();
-	if (mIdx < 0)                              return 0.0;
-	if (players[mIdx] == nullptr)              return 0.0;
-	if (players[slaveDeckIdx] == nullptr)      return 0.0;
+	const int mIdx = masterIndex();
+	if (mIdx < 0 || players[mIdx] == nullptr || players[slaveDeckIdx] == nullptr)
+		return 0.0;
 
-	double masterEffectiveBpm = players[mIdx]->getCurrentBpm();
-	double slaveRawBpm        = players[slaveDeckIdx]->getBeatGrid().bpm;
-	if (masterEffectiveBpm <= 0.0 || slaveRawBpm <= 0.0) return 0.0;
+	const double masterEffectiveBpm = players[mIdx]->getCurrentBpm();
+	const auto sGrid = players[slaveDeckIdx]->getGridSnapshot();
+	if (masterEffectiveBpm <= 0.0 || ! sGrid.isValid())
+		return 0.0;
 
-	double mult = slaveMultiplier[slaveDeckIdx];
-	if (mult <= 0.0) mult = 1.0;
-
-	// Slave's raw audio at speed R has effective BPM = slaveRawBpm * R.
-	// Multiplier expresses the user's interpretation of the slave's beat
-	// (e.g. ×2 means "treat slave as double-time"), so the matching BPM is
-	// slaveRawBpm * mult, and the required ratio is master / (slaveRawBpm * mult).
-	return masterEffectiveBpm / (slaveRawBpm * mult);
+	const double mult = slaveMultiplier[slaveDeckIdx] > 0.0 ? slaveMultiplier[slaveDeckIdx] : 1.0;
+	return masterEffectiveBpm / (sGrid.bpm * mult);
 }
 
 //==============================================================================
 
-double BeatSyncManager::autoResolveMultiplier(double masterBpm, double slaveBpm) {
+double BeatSyncManager::autoResolveMultiplier(double masterBpm, double slaveBpm)
+{
 	if (masterBpm <= 0.0 || slaveBpm <= 0.0) return 1.0;
 
 	const double candidates[3] = { 0.5, 1.0, 2.0 };
-	double bestMult            = 1.0;
-	double bestDistance        = std::numeric_limits<double>::max();
+	double bestMult     = 1.0;
+	double bestDistance = std::numeric_limits<double>::max();
 
-	for (double mult : candidates) {
-		double ratio = masterBpm / (slaveBpm * mult);
+	for (double mult : candidates)
+	{
+		const double ratio = masterBpm / (slaveBpm * mult);
 		if (ratio < kSyncMinSpeed - 1e-9 || ratio > kSyncMaxSpeed + 1e-9)
 			continue;
 
-		double distance = std::abs(ratio - 1.0);
-		if (distance < bestDistance) {
+		const double distance = std::abs(ratio - 1.0);
+		if (distance < bestDistance)
+		{
 			bestDistance = distance;
 			bestMult     = mult;
 		}
@@ -350,37 +602,48 @@ double BeatSyncManager::autoResolveMultiplier(double masterBpm, double slaveBpm)
 
 //==============================================================================
 
-void BeatSyncManager::refreshDeckUIs() {
-	for (int i = 0; i < 2; ++i) {
+void BeatSyncManager::refreshDeckUIs()
+{
+	if (onStateChanged)
+		onStateChanged();
+
+#ifndef VD_HEADLESS_TESTS
+	for (int i = 0; i < 2; ++i)
+	{
 		if (deckGUIs[i] != nullptr)
 			deckGUIs[i]->syncStateChanged();
 	}
+#endif
 }
 
-int BeatSyncManager::masterIndex() const {
+int BeatSyncManager::masterIndex() const
+{
 	if (currentMaster == MasterDeck::Deck1) return 0;
 	if (currentMaster == MasterDeck::Deck2) return 1;
 	return -1;
 }
 
-int BeatSyncManager::otherIndex(int idx) {
+int BeatSyncManager::otherIndex(int idx)
+{
 	return idx == 0 ? 1 : 0;
 }
 
 //==============================================================================
 
-void BeatSyncManager::setSnapBeats(int beats) {
+void BeatSyncManager::setSnapBeats(int beats)
+{
 	if (beats != 1 && beats != 2 && beats != 4) return;
 	if (snapBeats == beats) return;
 	snapBeats = beats;
 
-	// Re-align any active slave to the new snap granularity.
-	for (int i = 0; i < 2; ++i) {
-		if (syncEngaged[i])
+	for (int i = 0; i < 2; ++i)
+	{
+		if (syncEngaged[i] && ! tempoOnly[i])
 			phaseAlignSlave(i);
 	}
 }
 
-int BeatSyncManager::getSnapBeats() const {
+int BeatSyncManager::getSnapBeats() const
+{
 	return snapBeats;
 }

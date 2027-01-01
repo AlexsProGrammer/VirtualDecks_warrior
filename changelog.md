@@ -2,6 +2,38 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.15] - 2027-01-01
+
+Plan 09 – Sync, quantize and loops (`H9`, `H21`, `H22`, `M6`).
+
+### Added
+- **Shared `BeatMath` helper & immutable beat-grid snapshot (`src/core/analysis/BeatMath.h`, `src/core/audio/DJAudioPlayer.{h,cpp}`):**
+  - Added allocation-free, header-only `BeatMath` utilities for seconds-to-beat, beat-to-seconds, next/nearest boundary, bar position, signed phase error, and the simplified 7-item quantize division table.
+  - Published tempo and first-beat offset together as an immutable `BeatGridSnapshot` ring via an atomic pointer so the audio thread never reads a half-updated grid.
+- **Per-type sample-exact quantized actions (`src/core/audio/TrackSource.h`, `src/core/effects/AudioCommandFifo.h`):**
+  - Added `ScheduleAction` and `CancelPendingAction` commands with four independent pending slots (`Jump`, `LoopIn`, `LoopOut`, `BeatJump`) so a loop-out never cancels a waiting hot cue.
+  - Evaluated scheduled targets per sample inside `TrackSource::getNextAudioBlock`, recalculating targets automatically when a new grid snapshot arrives or a jump occurs.
+- **Atomic `SetLoop` and beat-based loop operations (`src/core/audio/TrackSource.h`, `src/core/audio/DJAudioPlayer.{h,cpp}`, `src/core/control/DeckController.{h,cpp}`):**
+  - Added `SetLoop(inSecs, outSecs, active)` and `MoveLoopBeats(deltaBeats)` commands.
+  - Clamped beat-based `halveLoop()` and `doubleLoop()` to `[1/32, 64]` beats when a valid grid exists.
+  - Jumping outside an active loop now ends it; jumping inside keeps it active.
+- **Plan 09 unit tests (`tests/EngineTests.cpp`, `tests/CMakeLists.txt`):**
+  - Added `BeatSyncManager.cpp` (with `VD_HEADLESS_TESTS=1`) to `vd_tests`.
+  - Added tests for `BeatMath` edge cases, sample-exact quantized jumps across block sizes (64–512), `SetLoop` inactive restore without playhead movement, loop exit on outside jump, 120/128 BPM and half/double sync alignment, and master handoff.
+
+### Changed
+- **Quantize rules and UI list (H22):**
+  - Reduced `quantizeComboBox` from 11 items to 7 beat-named entries: `Off`, `1 Bar`, `1/2 Bar`, `1 Beat`, `1/2 Beat`, `1/4 Beat`, `1/8 Beat`.
+  - Updated `DeckController` to keep Play/Pause and Loop ×½/×2 immediate, schedule Jump/BeatJump at the next boundary, and snap Set Hot Cue / Loop In / Loop Out to the nearest boundary (jumping back by overshoot when Loop Out is pressed slightly late).
+- **Phase-locked `BeatSyncManager` and status feedback (H21):**
+  - Switched sync polling from 50 ms to 10 ms (`tickSync()`), correcting errors ≤30 ms with a gentle ±0.5% PLL tempo bend and flagging/jumping on drift >30 ms.
+  - Unified sync tempo limits to `[0.5, 2.0]`, respected half/double multipliers (`0.5`, `1.0`, `2.0`) in `phaseAlignSlave` and phase error calculation, added `tempoOnly` mode, per-deck latency compensation, and target-phase offset shifting when nudging a synced deck.
+  - Added automatic master selection (picks the other playing deck, otherwise becomes master) and automatic master handoff when the master stops or is replaced.
+  - Displayed live sync status directly on the `SYNC` button (`SYNC`, `MASTER`, `SYNCED`, `DRIFT`, `TEMPO`, `NO BPM`, `RANGE`).
+- **Safe loop restore and debounced saving (H9, M6):**
+  - Restored saved loops via a single `player->setLoop(inSecs, outSecs, false)` command so restored loops always start inactive and never move the playhead.
+  - Debounced loop/cue cache saves by 200 ms on `DeckGUI` to batch rapid changes after engine confirmation.
+
 ## [0.9.14] - 2027-01-01
 
 Plan 08 – BPM and beat grid (`H17`, `H18`, `H19`, `H20`).

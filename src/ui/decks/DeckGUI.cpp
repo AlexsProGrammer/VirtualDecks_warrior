@@ -28,7 +28,7 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 
 	// Wire non-UI DeckController callbacks.
 	deckController.onSaveHotCues = [this]() {
-		juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
+		scheduleSaveHotCues();
 	};
 	deckController.onHotCuesChanged = [this]() {
 		const auto& hc = deckController.getHotCues();
@@ -53,6 +53,18 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	deckController.onDisengageSync = [this]() {
 		if (syncManager != nullptr && syncManager->isSynced(deckIndex))
 			syncManager->disengageSync(deckIndex);
+	};
+	deckController.onAfterJump = [this]() {
+		if (syncManager != nullptr)
+			syncManager->onAfterJump(deckIndex);
+	};
+	deckController.onRequestPhaseAlign = [this]() {
+		if (syncManager != nullptr)
+			syncManager->realignIfSynced(deckIndex);
+	};
+	deckController.onNudgePhaseOffsetBeats = [this](double deltaBeats) {
+		if (syncManager != nullptr)
+			syncManager->nudgePhaseOffsetBeats(deckIndex, deltaBeats);
 	};
 	deckController.onTempoChanged = [this](int, double ratio) {
 		setSpeedSliderSilently(ratio);
@@ -335,17 +347,9 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	quantizeLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 	transportContainer.addChildComponent(quantizeLabel);
 
-	quantizeComboBox.addItem("None", 1);
-	quantizeComboBox.addItem("1 Bar", 2);
-	quantizeComboBox.addItem("1/2 Bar", 3);
-	quantizeComboBox.addItem("1/3 Bar", 4);
-	quantizeComboBox.addItem("1/4 Bar", 5);
-	quantizeComboBox.addItem("1/5 Bar", 6);
-	quantizeComboBox.addItem("1/6 Bar", 7);
-	quantizeComboBox.addItem("1/7 Bar", 8);
-	quantizeComboBox.addItem("1/8 Bar", 9);
-	quantizeComboBox.addItem("1/9 Bar", 10);
-	quantizeComboBox.addItem("1/32 Bar", 11);
+	// Plan 09 (H22): simplified 7-item quantize division list named in beats.
+	for (int id = 1; id <= 7; ++id)
+		quantizeComboBox.addItem(BeatMath::quantizeComboIdToLabel(id), id);
 	quantizeComboBox.setSelectedId(1, juce::dontSendNotification);
 	quantizeComboBox.setColour(juce::ComboBox::backgroundColourId, UI::bgRoot);
 	quantizeComboBox.setColour(juce::ComboBox::textColourId, juce::Colours::white);
@@ -1751,6 +1755,13 @@ void DeckGUI::timerCallback() {
 	// Single 30 Hz controller tick (quantized actions + end-of-track auto-advance).
 	deckController.tick();
 
+	// Debounced cache save (Plan 09, M6): wait briefly so multiple loop/cue
+	// changes batch into one write after the audio engine confirms the state.
+	if (pendingCacheSave && juce::Time::getMillisecondCounterHiRes() / 1000.0 >= pendingCacheSaveAtSecs) {
+		pendingCacheSave = false;
+		saveHotCuesToCache();
+	}
+
 	// Read unified DeckState once and update play button only when changed.
 	const auto deckState = deckController.getState();
 	const bool showPlaying = deckState.shouldShowPlaying();
@@ -1932,15 +1943,14 @@ void DeckGUI::finishLoadDeck() {
 			self->zoomedDisplay->setCuePoints(self->deckController.getHotCues());
 			self->updateCueButtons();
 
+			// Plan 09 (H9, M6): single atomic SetLoop command — restored loops
+			// always start INACTIVE and never move the playhead.
 			if (cached.loopInRelative >= 0.0 && cached.loopOutRelative > cached.loopInRelative) {
 				double length = self->player->getLengthInSeconds();
 				if (length > 0.0) {
-					self->player->setPositionRelative(cached.loopInRelative);
-					self->player->setLoopIn();
-					self->player->setPositionRelative(cached.loopOutRelative);
-					self->player->setLoopOut();
-					if (!cached.loopActive)
-						self->player->toggleReloop();
+					self->player->setLoop(cached.loopInRelative * length,
+					                      cached.loopOutRelative * length,
+					                      false);
 				}
 			}
 
@@ -2092,6 +2102,12 @@ void DeckGUI::onBpmAnalysisComplete(const juce::String& fileHash, const BpmResul
 		beatSyncManager->onBpmUpdated(deckIndex);
 
 	updateGridBpmDisplay();
+}
+
+void DeckGUI::scheduleSaveHotCues() noexcept
+{
+	pendingCacheSave = true;
+	pendingCacheSaveAtSecs = juce::Time::getMillisecondCounterHiRes() / 1000.0 + 0.20;
 }
 
 void DeckGUI::saveHotCuesToCache()
@@ -2355,22 +2371,37 @@ void DeckGUI::syncStateChanged() {
 	bool isSynced = syncManager->isSynced(deckIndex);
 	juce::String status = syncManager->getStatus(deckIndex);
 	bool outOfRange = (status == "OUT OF RANGE");
+	bool drifting   = (status == "DRIFTING");
+	bool noBpm      = (status == "NO BPM");
+	bool tempoOnly  = (status == "TEMPO");
 
 	// Toggle states (without firing handlers).
 	masterToggleBtn.setToggleState(isMaster, juce::dontSendNotification);
-	syncEngageBtn.setToggleState(isSynced && !outOfRange, juce::dontSendNotification);
-	fastSyncBtn.setToggleState(isSynced && !outOfRange, juce::dontSendNotification);
+	syncEngageBtn.setToggleState(isSynced && !outOfRange && !noBpm, juce::dontSendNotification);
+	fastSyncBtn.setToggleState(isSynced && !outOfRange && !noBpm, juce::dontSendNotification);
+
+	// Plan 09 (H21): show status directly on the SYNC button itself.
+	juce::String btnLabel = "SYNC";
+	if (isMaster)              btnLabel = "MASTER";
+	else if (outOfRange)       btnLabel = "RANGE";
+	else if (noBpm)            btnLabel = "NO BPM";
+	else if (drifting)         btnLabel = "DRIFT";
+	else if (tempoOnly)        btnLabel = "TEMPO";
+	else if (isSynced)         btnLabel = "SYNCED";
+	syncEngageBtn.setButtonText(btnLabel);
 
 	// Status-driven tint on the engage + fast-sync buttons.
 	juce::Colour offColour = UI::bgRoot;
-	if (isSynced && outOfRange)
+	if (isSynced && (outOfRange || drifting || noBpm))
 		offColour = UI::accentWarning.withAlpha(0.6f);
+	else if (isSynced)
+		offColour = UI::accentPositive.withAlpha(0.7f);
 	syncEngageBtn.setColour(juce::TextButton::buttonColourId, offColour);
 	// fastSyncBtn is an icon DrawableButton - the normalImageOn (green bolt)
 	// is shown via toggle state. Also set backgroundColourId so any
 	// circularOutline LookAndFeel path reflects the active colour.
 	juce::Colour fastSyncBg = juce::Colours::transparentBlack;
-	if (isSynced && outOfRange)
+	if (isSynced && (outOfRange || drifting || noBpm))
 		fastSyncBg = UI::accentWarning.withAlpha(0.6f);
 	else if (isSynced)
 		fastSyncBg = UI::accentPositive.withAlpha(0.85f);

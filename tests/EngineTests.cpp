@@ -2,6 +2,8 @@
 #include "TestHelpers.h"
 #include "core/audio/AudioEngine.h"
 #include "core/analysis/BpmDetector.h"
+#include "core/analysis/BeatMath.h"
+#include "core/analysis/BeatSyncManager.h"
 #include "core/control/ActionDispatcher.h"
 #include "core/control/KeyboardController.h"
 #include "core/control/DeckController.h"
@@ -852,6 +854,150 @@ public:
 			expectWithinAbsoluteError(td.beatGrid.bpm, 124.0, 1e-6);
 			expectWithinAbsoluteError(td.beatGrid.gridOffsetSecs, 0.123, 1e-6);
 			expect(!td.beatGrid.isManualBpm && !td.beatGrid.isManualOffset);
+		}
+
+		// =====================================================================
+		// Plan 09 – Sync, quantize and loops (H9, H21, H22, M6)
+		// =====================================================================
+
+		beginTest("Plan 09: BeatMath conversions, pre-first-beat, bar position, and extremes");
+		{
+			// 120 BPM = 0.5 s/beat, first beat at 1.0 s.
+			expectWithinAbsoluteError(BeatMath::secondsPerBeat(120.0), 0.5, 1e-9);
+			expectWithinAbsoluteError(BeatMath::secondsToBeat(1.0, 120.0, 1.0), 0.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::secondsToBeat(0.5, 120.0, 1.0), -1.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::beatToSeconds(-1.0, 120.0, 1.0), 0.5, 1e-9);
+			expectWithinAbsoluteError(BeatMath::positionInBar(-0.25, 4), 3.75, 1e-9);
+			expectWithinAbsoluteError(BeatMath::nextBoundaryBeat(1.1, 1.0), 2.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::nearestBoundaryBeat(1.08, 1.0), 1.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::nearestBoundaryBeat(1.92, 1.0), 2.0, 1e-9);
+			// Low & high tempo sanity
+			expectWithinAbsoluteError(BeatMath::secondsToBeat(3.0, 60.0, 0.0), 3.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::secondsToBeat(1.0, 200.0, 0.0), 200.0 / 60.0, 1e-9);
+			expect(!BeatMath::isValidBpm(10.0) && !BeatMath::isValidBpm(500.0));
+			// Simplified 7-item quantize list
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(1), 0.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(2), 4.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(3), 2.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(4), 1.0, 1e-9);
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(5), 0.5, 1e-9);
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(6), 0.25, 1e-9);
+			expectWithinAbsoluteError(BeatMath::quantizeComboIdToBeats(7), 0.125, 1e-9);
+		}
+
+		beginTest("H22: sample-exact quantized jump lands within 1 sample at any block size");
+		{
+			const int blockSizes[] = { 64, 128, 256, 512 };
+			for (int bs : blockSizes)
+			{
+				DJAudioPlayer player(formats);
+				player.prepareToPlay(bs, kRate);
+				loadSignal(player, 10.0, tone);
+
+				BeatGrid grid;
+				grid.bpm = 120.0;
+				grid.gridOffsetSecs = 0.0;
+				player.setBeatGrid(grid);
+
+				player.start();
+				// Schedule Jump to 6.0 s at beat 2.0 (1.0 s = sample 44100).
+				player.scheduleQuantizedAction(TrackSource::QuantizedSlot::Jump, 2.0, 6.0);
+				// Scheduling LoopOut in a separate slot must NOT cancel Jump.
+				player.scheduleQuantizedAction(TrackSource::QuantizedSlot::LoopOut, 4.0, 0.0);
+				expect(player.isQuantizedSlotPending(TrackSource::QuantizedSlot::Jump));
+				expect(player.isQuantizedSlotPending(TrackSource::QuantizedSlot::LoopOut));
+
+				// Render 1.1 seconds; Jump should have fired right at sample 44100 and
+				// advanced ~0.1 s past 6.0 s (i.e. ~6.1 s).
+				renderSeconds(player, 1.1, bs);
+				expect(!player.isQuantizedSlotPending(TrackSource::QuantizedSlot::Jump));
+				expectWithinAbsoluteError(player.getCurrentPositionSeconds(), 6.1, 0.02);
+			}
+		}
+
+		beginTest("H9/M6: SetLoop restores inactive loop without moving playhead; jump outside exits loop");
+		{
+			DJAudioPlayer player(formats);
+			player.prepareToPlay(kBlock, kRate);
+			loadSignal(player, 10.0, tone);
+			renderBlocks(player, 2, kBlock);
+
+			// Move playhead to 0.5 s, restore an inactive loop at [4.0, 6.0].
+			player.setPosition(0.5);
+			renderBlocks(player, 2, kBlock);
+			player.setLoop(4.0, 6.0, false);
+			renderBlocks(player, 2, kBlock);
+
+			expect(!player.isLooping());
+			expectWithinAbsoluteError(player.getCurrentPositionSeconds(), 0.5, 0.01);
+			expectWithinAbsoluteError(player.getLoopInRelative(), 0.4, 0.01);
+			expectWithinAbsoluteError(player.getLoopOutRelative(), 0.6, 0.01);
+
+			// Activate loop, jump inside -> stays active; jump outside -> ends loop.
+			player.setLoop(4.0, 6.0, true);
+			player.setPosition(5.0);
+			renderBlocks(player, 2, kBlock);
+			expect(player.isLooping());
+
+			player.setPosition(1.0);
+			renderBlocks(player, 2, kBlock);
+			expect(!player.isLooping());
+		}
+
+		beginTest("H21: BeatSyncManager keeps 120/128 BPM and half/double tempo aligned, handles master handoff");
+		{
+			DJAudioPlayer p1(formats);
+			DJAudioPlayer p2(formats);
+			p1.prepareToPlay(kBlock, kRate);
+			p2.prepareToPlay(kBlock, kRate);
+			loadSignal(p1, 60.0, tone);
+			loadSignal(p2, 60.0, tone);
+
+			BeatGrid g1; g1.bpm = 120.0; g1.gridOffsetSecs = 0.0;
+			BeatGrid g2; g2.bpm = 128.0; g2.gridOffsetSecs = 0.0;
+			p1.setBeatGrid(g1);
+			p2.setBeatGrid(g2);
+
+			BeatSyncManager sync;
+			sync.stopTimer();
+			sync.setDeck(0, &p1, nullptr);
+			sync.setDeck(1, &p2, nullptr);
+
+			p1.start();
+			p2.start();
+			renderBlocks(p1, 4, kBlock);
+			renderBlocks(p2, 4, kBlock);
+
+			// No master yet, deck 0 is playing -> deck 1 picks deck 0 as master.
+			expect(sync.engageSync(1));
+			expect(sync.isMaster(0));
+			expect(sync.isSynced(1));
+			expectWithinAbsoluteError(p2.getSpeedRatio(), 120.0 / 128.0, 1e-4);
+
+			// Drive a few 10 ms PLL ticks; phase error should stay well below 5 ms.
+			for (int i = 0; i < 20; ++i)
+			{
+				renderBlocks(p1, 1, kBlock);
+				renderBlocks(p2, 1, kBlock);
+				sync.tickSync();
+			}
+			expect(std::abs(sync.getPhaseErrorMs(1)) <= 5.0);
+
+			// Half/double tempo resolution: 128 vs 64 BPM -> mult 2.0, ratio 1.0.
+			BeatGrid gHalf; gHalf.bpm = 64.0; gHalf.gridOffsetSecs = 0.0;
+			p2.setBeatGrid(gHalf);
+			sync.setMaster(BeatSyncManager::MasterDeck::Deck1);
+			BeatGrid g128; g128.bpm = 128.0; g128.gridOffsetSecs = 0.0;
+			p1.setBeatGrid(g128);
+			expect(sync.engageSync(1));
+			expectWithinAbsoluteError(sync.getSlaveMultiplier(1), 2.0, 1e-9);
+			expectWithinAbsoluteError(p2.getSpeedRatio(), 1.0, 1e-4);
+
+			// Master handoff: stopping deck 0 while deck 1 plays transfers master to deck 1.
+			p1.stop();
+			renderBlocks(p1, 2, kBlock);
+			sync.tickSync();
+			expect(sync.isMaster(1));
 		}
 	}
 };

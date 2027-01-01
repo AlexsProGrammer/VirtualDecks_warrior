@@ -9,6 +9,7 @@ target_sources(vd_tests PRIVATE
     "${VD_ROOT}/src/core/audio/AudioEngine.cpp"
     "${VD_ROOT}/src/core/audio/DJAudioPlayer.cpp"
     "${VD_ROOT}/src/core/analysis/BpmDetector.cpp"
+    "${VD_ROOT}/src/core/analysis/BeatSyncManager.cpp"
     "${VD_ROOT}/src/core/control/DeckController.cpp"
     "${VD_ROOT}/src/core/control/ActionDispatcher.cpp"
     "${VD_ROOT}/src/core/control/KeyboardController.cpp"
@@ -25,7 +26,7 @@ target_include_directories(vd_tests PRIVATE
 
 # No audio or MIDI hardware needed, so these tests also run on a CI server.
 target_compile_definitions(vd_tests PRIVATE
-    JUCE_ALSA=0 JUCE_JACK=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+    JUCE_ALSA=0 JUCE_JACK=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 VD_HEADLESS_TESTS=1)
 
 target_link_libraries(vd_tests PRIVATE
     juce::juce_audio_basics

@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include "../analysis/BeatGrid.h"
+#include "../analysis/BeatMath.h"
 #include "../effects/AudioCommandFifo.h"
 #include "../effects/FxChain.h"
 #include "TrackBuffer.h"
@@ -90,6 +91,7 @@ public:
 
 	float getRMSLevel();
 	double getPositionRelative();
+	double getCurrentPositionSeconds() const noexcept;
 	double getLengthInSeconds();
 
 	/// Returns true if the deck clipped since the last consumeClipIndicator() call.
@@ -145,13 +147,25 @@ public:
 
 	void setLoopIn();
 	void setLoopOut();
+	void setLoop(double inSecs, double outSecs, bool active);
 	void toggleReloop();
 	void halveLoop();
 	void doubleLoop();
+	void moveLoopBeats(double deltaBeats);
 	void clearLoop();
 	bool isLooping() const;
 	double getLoopInRelative() const;
 	double getLoopOutRelative() const;
+
+	//==============================================================================
+	// Sample-exact quantized actions (Plan 09, H22)
+
+	void scheduleQuantizedAction(TrackSource::QuantizedSlot slot, double targetBeat, double param);
+	void cancelQuantizedAction(int slotIdx = -1);
+	bool isQuantizedSlotPending(TrackSource::QuantizedSlot slot) const noexcept;
+
+	/// Lock-free read of the current immutable beat-grid snapshot.
+	BeatGridSnapshot getGridSnapshot() const noexcept;
 
 	//==============================================================================
 
@@ -343,6 +357,15 @@ private:
 	std::atomic<double> streamLoopInSecs  { -1.0 };
 	std::atomic<double> streamLoopOutSecs { -1.0 };
 	std::atomic<bool>   streamLoopActive  { false };
+
+	// Immutable beat-grid snapshot ring (UI writes next slot, audio thread reads atomically)
+	static constexpr int kGridSnapshotSlots = 8;
+	std::array<BeatGridSnapshot, kGridSnapshotSlots> gridSnapshots {};
+	int nextGridSnapshotSlot = 0;
+	uint64_t nextGridVersion = 1;
+	std::atomic<const BeatGridSnapshot*> activeGridSnapshot { nullptr };
+
+	void publishGridSnapshot(double bpm, double firstBeatSecs, int beatsPerBar = 4) noexcept;
 
 	// Last applied speed ratio on audio thread
 	double appliedSpeedRatio = 1.0;

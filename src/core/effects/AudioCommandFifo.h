@@ -34,10 +34,19 @@ struct AudioCommand
 		// Loop
 		SetLoopIn,
 		SetLoopOut,
+		SetLoop,              // doublePayload = inSecs, doublePayload2 = outSecs, intPayload = active ? 1 : 0
 		ToggleReloop,
 		HalveLoop,
 		DoubleLoop,
 		ClearLoop,
+		MoveLoopBeats,        // doublePayload = deltaBeats
+
+		// Sample-exact quantized actions (Plan 09, H22)
+		// intPayload = QuantizedSlot (0=Jump, 1=LoopIn, 2=LoopOut, 3=BeatJump)
+		// doublePayload = targetBeat
+		// doublePayload2 = param (targetSecs for Jump, beat delta for BeatJump)
+		ScheduleAction,
+		CancelPendingAction,  // intPayload = QuantizedSlot (-1 = cancel all)
 
 		// Filters
 		SetFilter,            // doublePayload = freq
@@ -55,9 +64,10 @@ struct AudioCommand
 		FxSetBpm              // doublePayload = current effective BPM
 	};
 
-	Tag    tag           = Tag::None;
-	double doublePayload = 0.0;
-	int    intPayload    = 0;
+	Tag    tag            = Tag::None;
+	double doublePayload  = 0.0;
+	double doublePayload2 = 0.0;
+	int    intPayload     = 0;
 };
 
 //==============================================================================

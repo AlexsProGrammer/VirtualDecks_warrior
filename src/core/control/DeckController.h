@@ -4,6 +4,7 @@
 #include <functional>
 #include "Actions.h"
 #include "DeckState.h"
+#include "../analysis/BeatMath.h"
 #include "../audio/DJAudioPlayer.h"
 #include "../audio/AudioEngine.h"
 
@@ -61,6 +62,7 @@ public:
     int getQuantizeIndex() const noexcept { return quantizeIndex; }
     void setQuantizeIndex(int comboBoxIndex) noexcept { quantizeIndex = comboBoxIndex; }
     double getQuantizeIntervalSecs() const;
+    double getQuantizeIntervalBeats() const noexcept;
 
     bool isCuePreviewing() const noexcept { return cuePreviewing; }
     bool isPlayQueuedWhileLoading() const noexcept { return playQueuedWhileLoading; }
@@ -97,9 +99,16 @@ public:
     std::function<void(int)>         onBeatFxDivisionChanged;
     std::function<void()>            onPendingActionChanged;
 
+    /// Move an active loop forward/backward by the given number of beats.
+    void moveLoop(double beats);
+
     /// Returns true if the current deck has an active pending quantized action
     /// for the given action ID and index.
     bool isActionPending(ActionId id, int index = 0) const noexcept;
+
+    std::function<void()>    onAfterJump;
+    std::function<void()>    onRequestPhaseAlign;
+    std::function<void(double)> onNudgePhaseOffsetBeats;
 
 private:
     struct PendingAction

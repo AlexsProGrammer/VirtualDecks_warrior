@@ -8,6 +8,8 @@ DJAudioPlayer::DJAudioPlayer(juce::AudioFormatManager& _formatManager)
 	: formatManager(_formatManager)
 {
 	fxChain.buildSlots();
+	trackSource.setGridSnapshotSource(&activeGridSnapshot);
+	publishGridSnapshot(0.0, 0.0, 4);
 	eqLow1.setType(juce::dsp::LinkwitzRileyFilterType::lowpass);
 	eqHigh1.setType(juce::dsp::LinkwitzRileyFilterType::highpass);
 	eqAllPass2.setType(juce::dsp::LinkwitzRileyFilterType::allpass);
@@ -400,6 +402,27 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
 				trackSource.setLoopOut();
 			}
 			break;
+		case AudioCommand::Tag::SetLoop:
+			if (streamMode)
+			{
+				if (cmd.doublePayload >= 0.0 && cmd.doublePayload2 > cmd.doublePayload)
+				{
+					streamLoopInSecs.store(cmd.doublePayload, std::memory_order_release);
+					streamLoopOutSecs.store(cmd.doublePayload2, std::memory_order_release);
+					streamLoopActive.store(cmd.intPayload != 0, std::memory_order_release);
+				}
+				else
+				{
+					streamLoopInSecs.store(-1.0, std::memory_order_release);
+					streamLoopOutSecs.store(-1.0, std::memory_order_release);
+					streamLoopActive.store(false, std::memory_order_release);
+				}
+			}
+			else
+			{
+				trackSource.setLoop(cmd.doublePayload, cmd.doublePayload2, cmd.intPayload != 0);
+			}
+			break;
 		case AudioCommand::Tag::ToggleReloop:
 			if (streamMode)
 			{
@@ -423,6 +446,14 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
 		case AudioCommand::Tag::DoubleLoop:
 			if (! streamMode) trackSource.doubleLoop();
 			break;
+		case AudioCommand::Tag::MoveLoopBeats:
+			if (! streamMode)
+			{
+				const auto* g = activeGridSnapshot.load(std::memory_order_acquire);
+				if (g != nullptr && g->isValid())
+					trackSource.moveLoopBySeconds(cmd.doublePayload * BeatMath::secondsPerBeat(g->bpm));
+			}
+			break;
 		case AudioCommand::Tag::ClearLoop:
 			if (streamMode)
 			{
@@ -434,6 +465,19 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
 			{
 				trackSource.clearLoop();
 			}
+			break;
+		case AudioCommand::Tag::ScheduleAction:
+			if (! streamMode)
+			{
+				trackSource.scheduleQuantizedAction(
+					static_cast<TrackSource::QuantizedSlot>(cmd.intPayload),
+					cmd.doublePayload,
+					cmd.doublePayload2);
+			}
+			break;
+		case AudioCommand::Tag::CancelPendingAction:
+			if (! streamMode)
+				trackSource.cancelQuantizedAction(cmd.intPayload);
 			break;
 		case AudioCommand::Tag::SetFilter:
 			filterTarget.store(cmd.doublePayload, std::memory_order_release);
@@ -541,6 +585,7 @@ void DJAudioPlayer::resetCommonTrackState(const juce::URL& audioURL)
 	detectedConfidence        = 0.0;
 	detectedDownbeatUncertain = false;
 	beatGrid                  = BeatGrid();
+	publishGridSnapshot(0.0, 0.0, 4);
 	desiredPlaying.store(false, std::memory_order_release);
 	streamLoopInSecs.store(-1.0, std::memory_order_release);
 	streamLoopOutSecs.store(-1.0, std::memory_order_release);
@@ -642,6 +687,13 @@ double DJAudioPlayer::getPositionRelative()
 		return len <= 0.0 ? 0.0 : transportSource.getCurrentPosition() / len;
 	}
 	return trackSource.getPositionRelative();
+}
+
+double DJAudioPlayer::getCurrentPositionSeconds() const noexcept
+{
+	if (usingStreaming.load(std::memory_order_acquire))
+		return const_cast<juce::AudioTransportSource&>(transportSource).getCurrentPosition();
+	return trackSource.getCurrentPositionSeconds();
 }
 
 double DJAudioPlayer::getLengthInSeconds()
@@ -783,6 +835,17 @@ void DJAudioPlayer::setLoopOut()
 	postCommand(cmd);
 }
 
+void DJAudioPlayer::setLoop(double inSecs, double outSecs, bool active)
+{
+	if (! loaded.load(std::memory_order_acquire)) return;
+	AudioCommand cmd;
+	cmd.tag            = AudioCommand::Tag::SetLoop;
+	cmd.doublePayload  = inSecs;
+	cmd.doublePayload2 = outSecs;
+	cmd.intPayload     = active ? 1 : 0;
+	postCommand(cmd);
+}
+
 void DJAudioPlayer::toggleReloop()
 {
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::ToggleReloop;
@@ -801,10 +864,62 @@ void DJAudioPlayer::doubleLoop()
 	postCommand(cmd);
 }
 
+void DJAudioPlayer::moveLoopBeats(double deltaBeats)
+{
+	if (! loaded.load(std::memory_order_acquire)) return;
+	AudioCommand cmd;
+	cmd.tag           = AudioCommand::Tag::MoveLoopBeats;
+	cmd.doublePayload = deltaBeats;
+	postCommand(cmd);
+}
+
 void DJAudioPlayer::clearLoop()
 {
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::ClearLoop;
 	postCommand(cmd);
+}
+
+void DJAudioPlayer::scheduleQuantizedAction(TrackSource::QuantizedSlot slot, double targetBeat, double param)
+{
+	if (! loaded.load(std::memory_order_acquire)) return;
+	AudioCommand cmd;
+	cmd.tag            = AudioCommand::Tag::ScheduleAction;
+	cmd.intPayload     = static_cast<int>(slot);
+	cmd.doublePayload  = targetBeat;
+	cmd.doublePayload2 = param;
+	postCommand(cmd);
+}
+
+void DJAudioPlayer::cancelQuantizedAction(int slotIdx)
+{
+	AudioCommand cmd;
+	cmd.tag        = AudioCommand::Tag::CancelPendingAction;
+	cmd.intPayload = slotIdx;
+	postCommand(cmd);
+}
+
+bool DJAudioPlayer::isQuantizedSlotPending(TrackSource::QuantizedSlot slot) const noexcept
+{
+	if (usingStreaming.load(std::memory_order_acquire))
+		return false;
+	return trackSource.isPendingSlotActive(slot);
+}
+
+BeatGridSnapshot DJAudioPlayer::getGridSnapshot() const noexcept
+{
+	const auto* snap = activeGridSnapshot.load(std::memory_order_acquire);
+	return snap != nullptr ? *snap : BeatGridSnapshot{};
+}
+
+void DJAudioPlayer::publishGridSnapshot(double bpm, double firstBeatSecs, int beatsPerBar) noexcept
+{
+	auto& slot = gridSnapshots[(size_t) nextGridSnapshotSlot];
+	slot.bpm           = isPlausibleBpm(bpm) ? bpm : 0.0;
+	slot.firstBeatSecs = std::isfinite(firstBeatSecs) ? firstBeatSecs : 0.0;
+	slot.beatsPerBar   = beatsPerBar > 0 ? beatsPerBar : 4;
+	slot.version       = nextGridVersion++;
+	nextGridSnapshotSlot = (nextGridSnapshotSlot + 1) % kGridSnapshotSlots;
+	activeGridSnapshot.store(&slot, std::memory_order_release);
 }
 
 bool DJAudioPlayer::isLooping() const
@@ -844,6 +959,7 @@ void DJAudioPlayer::setBeatGrid(const BeatGrid& grid)
 	if (! isPlausibleBpm(beatGrid.bpm))
 		beatGrid.bpm = 0.0;
 	beatGrid.syncSingleSection();
+	publishGridSnapshot(beatGrid.bpm, beatGrid.gridOffsetSecs, 4);
 	// Plan 08 (H20): do NOT overwrite detectedBpm when applying a beat grid.
 }
 
