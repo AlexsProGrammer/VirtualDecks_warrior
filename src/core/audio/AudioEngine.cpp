@@ -176,12 +176,23 @@ AudioEngine::~AudioEngine()
 void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
 {
 	const double safeSr = sampleRate > 0.0 ? sampleRate : 44100.0;
-	player1.prepareToPlay(samplesPerBlockExpected, safeSr);
-	player2.prepareToPlay(samplesPerBlockExpected, safeSr);
-	mixerSource.prepareToPlay(samplesPerBlockExpected, safeSr);
+	const int blockSize = juce::jmax(512, samplesPerBlockExpected);
+
+	masterSampleRate.store(safeSr, std::memory_order_release);
+	player1.prepareToPlay(blockSize, safeSr);
+	player2.prepareToPlay(blockSize, safeSr);
+	mixerSource.prepareToPlay(blockSize, safeSr);
+
+	deckBuffer[0].setSize(2, blockSize, false, true, true);
+	deckBuffer[1].setSize(2, blockSize, false, true, true);
+	headphoneMixBuffer.setSize(2, blockSize, false, true, true);
+	lastHeadphoneMixSamples = 0;
 
 	masterGainSmoother.reset(safeSr, 0.020);
 	masterGainSmoother.setCurrentAndTargetValue(masterOutputGain.load(std::memory_order_acquire));
+
+	cueMixSmoother.reset(safeSr, 0.020);
+	cueMixSmoother.setCurrentAndTargetValue(cueMasterMix.load(std::memory_order_acquire));
 
 	juce::dsp::ProcessSpec spec;
 	spec.sampleRate       = safeSr;
@@ -191,24 +202,55 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
 	masterLimiter.setThreshold(kMasterCeilingDb);
 	masterLimiter.setRelease(50.0f);
 	masterLimiter.reset();
+
+	// Ask the headphone reader thread to flush stale audio after a sample-rate/device change.
+	requestHeadphoneFifoReset();
 }
 
 void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
 {
-	mixerSource.getNextAudioBlock(bufferToFill);
-
 	if (bufferToFill.buffer == nullptr || bufferToFill.numSamples <= 0)
+	{
+		lastHeadphoneMixSamples = 0;
 		return;
+	}
 
 	const int numCh      = bufferToFill.buffer->getNumChannels();
 	const int numSamples = bufferToFill.numSamples;
 	const int start      = bufferToFill.startSample;
 
-	// Apply smoothed master output gain (M3).
+	// If a host passes a larger block than prepareToPlay, clamp scratch size safely.
+	const int scratchSize = juce::jmin(numSamples, deckBuffer[0].getNumSamples());
+	if (scratchSize <= 0)
+	{
+		bufferToFill.clearActiveBufferRegion();
+		lastHeadphoneMixSamples = 0;
+		return;
+	}
+
+	// 1) Render each deck independently so we have pre-fader taps and master stems.
+	for (int d = 0; d < 2; ++d)
+	{
+		deckBuffer[d].clear(0, scratchSize);
+		juce::AudioSourceChannelInfo info(&deckBuffer[d], 0, scratchSize);
+		getPlayer(d).getNextAudioBlock(info);
+	}
+
+	// 2) Sum post-fader deck outputs into master buffer.
+	bufferToFill.clearActiveBufferRegion();
+	for (int ch = 0; ch < numCh; ++ch)
+	{
+		const int srcCh = juce::jmin(ch, 1);
+		float* dst = bufferToFill.buffer->getWritePointer(ch, start);
+		juce::FloatVectorOperations::add(dst, deckBuffer[0].getReadPointer(srcCh), scratchSize);
+		juce::FloatVectorOperations::add(dst, deckBuffer[1].getReadPointer(srcCh), scratchSize);
+	}
+
+	// 3) Apply smoothed master output gain (M3).
 	masterGainSmoother.setTargetValue(masterOutputGain.load(std::memory_order_acquire));
 	if (masterGainSmoother.isSmoothing())
 	{
-		for (int i = 0; i < numSamples; ++i)
+		for (int i = 0; i < scratchSize; ++i)
 		{
 			const float g = masterGainSmoother.getNextValue();
 			for (int ch = 0; ch < numCh; ++ch)
@@ -222,24 +264,24 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferTo
 		{
 			for (int ch = 0; ch < numCh; ++ch)
 				juce::FloatVectorOperations::multiply(
-					bufferToFill.buffer->getWritePointer(ch, start), g, numSamples);
+					bufferToFill.buffer->getWritePointer(ch, start), g, scratchSize);
 		}
 	}
 
-	// Check if input to limiter exceeds ceiling (-0.3 dBFS).
+	// 4) Check if input to limiter exceeds ceiling (-0.3 dBFS).
 	float prePeak = 0.0f;
 	for (int ch = 0; ch < numCh; ++ch)
-		prePeak = juce::jmax(prePeak, bufferToFill.buffer->getMagnitude(ch, start, numSamples));
+		prePeak = juce::jmax(prePeak, bufferToFill.buffer->getMagnitude(ch, start, scratchSize));
 	if (prePeak > kMasterCeilingLinear)
 		masterLimiting.store(true, std::memory_order_release);
 
-	// Master limiter with ceiling -0.3 dBFS (H11).
+	// 5) Master limiter with ceiling -0.3 dBFS (H11).
 	if (numCh > 0)
 	{
 		juce::dsp::AudioBlock<float> block(bufferToFill.buffer->getArrayOfWritePointers(),
 		                                   (size_t) juce::jmin(2, numCh),
 		                                   (size_t) start,
-		                                   (size_t) numSamples);
+		                                   (size_t) scratchSize);
 		juce::dsp::ProcessContextReplacing<float> context(block);
 		masterLimiter.process(context);
 
@@ -247,9 +289,66 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferTo
 		for (int ch = 0; ch < numCh; ++ch)
 		{
 			float* data = bufferToFill.buffer->getWritePointer(ch, start);
-			for (int i = 0; i < numSamples; ++i)
+			for (int i = 0; i < scratchSize; ++i)
 				data[i] = juce::jlimit(-kMasterCeilingLinear, kMasterCeilingLinear, data[i]);
 		}
+	}
+
+	// 6) Build the single finished headphone mix: cue bus (pre-fader) blended with master.
+	const bool cue0 = isDeckInHeadphones(0);
+	const bool cue1 = isDeckInHeadphones(1);
+
+	headphoneMixBuffer.clear(0, scratchSize);
+	if (cue0)
+	{
+		const auto& pre = player1.getLastPreFaderBuffer();
+		const int len = juce::jmin(scratchSize, player1.getLastPreFaderNumSamples());
+		for (int ch = 0; ch < 2; ++ch)
+			juce::FloatVectorOperations::add(headphoneMixBuffer.getWritePointer(ch),
+			                                 pre.getReadPointer(ch), len);
+	}
+	if (cue1)
+	{
+		const auto& pre = player2.getLastPreFaderBuffer();
+		const int len = juce::jmin(scratchSize, player2.getLastPreFaderNumSamples());
+		for (int ch = 0; ch < 2; ++ch)
+			juce::FloatVectorOperations::add(headphoneMixBuffer.getWritePointer(ch),
+			                                 pre.getReadPointer(ch), len);
+	}
+
+	// Blend cue bus and master bus using smoothed cueMasterMix (0 = cue only, 1 = master only).
+	cueMixSmoother.setTargetValue(cueMasterMix.load(std::memory_order_acquire));
+	for (int i = 0; i < scratchSize; ++i)
+	{
+		const float mix = cueMixSmoother.getNextValue();
+		const float cueW = 1.0f - mix;
+		for (int ch = 0; ch < 2; ++ch)
+		{
+			const int masterCh = juce::jmin(ch, juce::jmax(0, numCh - 1));
+			const float masterSample = (numCh > 0)
+				? bufferToFill.buffer->getReadPointer(masterCh, start)[i]
+				: 0.0f;
+			float* hp = headphoneMixBuffer.getWritePointer(ch);
+			hp[i] = hp[i] * cueW + masterSample * mix;
+		}
+	}
+	lastHeadphoneMixSamples = scratchSize;
+
+	// 7) Push the finished headphone mix into the single lock-free FIFO (for separate device mode).
+	if (! useOutputs34ForHeadphones.load(std::memory_order_acquire))
+	{
+		int start1, size1, start2, size2;
+		headphoneFifo.prepareToWrite(scratchSize, start1, size1, start2, size2);
+		const int toWrite = size1 + size2;
+		for (int ch = 0; ch < 2; ++ch)
+		{
+			const float* src = headphoneMixBuffer.getReadPointer(ch);
+			if (size1 > 0)
+				juce::FloatVectorOperations::copy(headphoneFifoBuffer.getWritePointer(ch, start1), src, size1);
+			if (size2 > 0)
+				juce::FloatVectorOperations::copy(headphoneFifoBuffer.getWritePointer(ch, start2), src + size1, size2);
+		}
+		headphoneFifo.finishedWrite(toWrite);
 	}
 }
 
@@ -273,35 +372,115 @@ const DJAudioPlayer& AudioEngine::getPlayer(int deckIndex) const noexcept
 }
 
 //==============================================================================
-// Headphone cue routing
+// Headphone cue routing (Plan 04: independent per deck)
+
+void AudioEngine::updateDeckMasterMute(int deckIndex) noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return;
+	const bool shouldMute = previewing[deckIndex].load(std::memory_order_acquire)
+	                     && muteMasterOnCuePreview.load(std::memory_order_acquire);
+	getPlayer(deckIndex).setMasterMuted(shouldMute);
+}
+
+void AudioEngine::setHeadphoneCue(int deckIndex, bool on) noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return;
+	headphoneOn[deckIndex].store(on, std::memory_order_release);
+}
+
+bool AudioEngine::isHeadphoneCueOn(int deckIndex) const noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return false;
+	return headphoneOn[deckIndex].load(std::memory_order_acquire);
+}
+
+bool AudioEngine::toggleHeadphoneCue(int deckIndex) noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return false;
+	const bool next = ! headphoneOn[deckIndex].load(std::memory_order_acquire);
+	headphoneOn[deckIndex].store(next, std::memory_order_release);
+	return next;
+}
+
+void AudioEngine::setCuePreview(int deckIndex, bool active) noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return;
+	previewing[deckIndex].store(active, std::memory_order_release);
+	updateDeckMasterMute(deckIndex);
+}
+
+bool AudioEngine::isCuePreviewActive(int deckIndex) const noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return false;
+	return previewing[deckIndex].load(std::memory_order_acquire);
+}
+
+bool AudioEngine::isDeckInHeadphones(int deckIndex) const noexcept
+{
+	if (deckIndex != 0 && deckIndex != 1)
+		return false;
+	return headphoneOn[deckIndex].load(std::memory_order_acquire)
+	    || previewing[deckIndex].load(std::memory_order_acquire);
+}
+
+void AudioEngine::setMuteMasterOnCuePreview(bool mute) noexcept
+{
+	muteMasterOnCuePreview.store(mute, std::memory_order_release);
+	updateDeckMasterMute(0);
+	updateDeckMasterMute(1);
+}
+
+bool AudioEngine::getMuteMasterOnCuePreview() const noexcept
+{
+	return muteMasterOnCuePreview.load(std::memory_order_acquire);
+}
+
+int AudioEngine::readHeadphoneMix(float* destL, float* destR, int numSamples) noexcept
+{
+	int start1, size1, start2, size2;
+	headphoneFifo.prepareToRead(numSamples, start1, size1, start2, size2);
+	const int totalRead = size1 + size2;
+
+	if (destL != nullptr)
+	{
+		if (size1 > 0)
+			juce::FloatVectorOperations::copy(destL, headphoneFifoBuffer.getReadPointer(0, start1), size1);
+		if (size2 > 0)
+			juce::FloatVectorOperations::copy(destL + size1, headphoneFifoBuffer.getReadPointer(0, start2), size2);
+	}
+	if (destR != nullptr)
+	{
+		if (size1 > 0)
+			juce::FloatVectorOperations::copy(destR, headphoneFifoBuffer.getReadPointer(1, start1), size1);
+		if (size2 > 0)
+			juce::FloatVectorOperations::copy(destR + size1, headphoneFifoBuffer.getReadPointer(1, start2), size2);
+	}
+	headphoneFifo.finishedRead(totalRead);
+	return totalRead;
+}
 
 void AudioEngine::setCueDeck(int deckIndex) noexcept
 {
-	const int old = cueDeckIndex.exchange(deckIndex, std::memory_order_acq_rel);
-	if (old == deckIndex)
-		return;
-
-	if (old == 0 || old == 1)
-	{
-		getPlayer(old).enableCueTap(false);
-		getPlayer(old).setMasterMuted(false);
-	}
-
-	if (deckIndex == 0 || deckIndex == 1)
-	{
-		getPlayer(deckIndex).enableCueTap(true);
-		getPlayer(deckIndex).setMasterMuted(true);
-	}
+	setHeadphoneCue(0, deckIndex == 0);
+	setHeadphoneCue(1, deckIndex == 1);
 }
 
 int AudioEngine::getCuedDeckIndex() const noexcept
 {
-	return cueDeckIndex.load(std::memory_order_acquire);
+	if (isDeckInHeadphones(0)) return 0;
+	if (isDeckInHeadphones(1)) return 1;
+	return -1;
 }
 
 DJAudioPlayer* AudioEngine::getCuedPlayer() noexcept
 {
-	const int idx = cueDeckIndex.load(std::memory_order_acquire);
+	const int idx = getCuedDeckIndex();
 	if (idx == 0 || idx == 1)
 		return &getPlayer(idx);
 	return nullptr;

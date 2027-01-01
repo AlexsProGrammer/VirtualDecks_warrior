@@ -30,11 +30,22 @@ public:
 	              std::function<void(float)> masterGainSetter,
 	              std::function<void(float)> headphoneGainSetter,
 	              std::function<void(bool)>  startAtFirstHotCueSetter,
+	              std::function<void(bool)>  muteOnCuePreviewSetter,
+	              std::function<void(bool)>  useOutputs34Setter,
+	              std::function<void(bool)>  testToneSetter,
 	              float                      initialMasterGain = 1.0f,
 	              float                      initialHeadphoneGain = 1.0f,
-	              bool                       initialStartAtFirstHotCue = false);
+	              bool                       initialStartAtFirstHotCue = false,
+	              bool                       initialMuteOnCuePreview = true,
+	              bool                       initialUseOutputs34 = false);
 
 	~SettingsPanel() override;
+
+	/// Update the headphone warning banner (empty string hides it).
+	void setHeadphoneWarning(const juce::String& warningText);
+
+	/// Reflect a headphone gain change made from the main mixer column.
+	void setHeadphoneGainDisplay(float gain);
 
 	void paint(juce::Graphics& g) override;
 	void resized() override;
@@ -48,6 +59,9 @@ private:
 	std::function<void(float)> masterGainCallback;
 	std::function<void(float)> headphoneGainCallback;
 	std::function<void(bool)> startAtFirstHotCueCallback;
+	std::function<void(bool)> muteOnCuePreviewCallback;
+	std::function<void(bool)> useOutputs34Callback;
+	std::function<void(bool)> testToneCallback;
 
 	/// References held so we can persist device state when the panel closes.
 	juce::AudioDeviceManager& masterManager;
@@ -64,6 +78,7 @@ private:
 	juce::Label generalHeaderLabel{ "generalHeaderLabel", "General settings" };
 	juce::Label masterLabel;
 	juce::Label headphoneLabel;
+	juce::Label headphoneWarningLabel;
 	juce::Label masterVolLabel{ "masterVolLabel", "Master Volume" };
 	juce::Label headphoneVolLabel{ "headphoneVolLabel", "Headphone Volume" };
 
@@ -73,6 +88,9 @@ private:
 	juce::Slider masterVolSlider;
 	juce::Slider headphoneVolSlider;
 	juce::ToggleButton startAtFirstHotCueToggle{ "Move loaded track playhead to first saved hot cue" };
+	juce::ToggleButton muteOnCuePreviewToggle{ "Mute deck on master while CUE is held" };
+	juce::ToggleButton useOutputs34Toggle{ "Headphones on outputs 3/4 (recommended, shared clock)" };
+	juce::TextButton testHeadphonesBtn{ "Test headphones" };
 
 	/// Display labels for slider values (updated in real-time, formatted to 2 decimals).
 	juce::Label masterVolDisplayLabel;

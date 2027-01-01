@@ -172,11 +172,11 @@ public:
 	const FxChain& getFxChain() const noexcept { return fxChain; }
 
 	//==============================================================================
-	// Headphone cue tap
+	// Headphone cue tap (pre-fader, post-EQ/filter/FX)
 
-	void enableCueTap(bool enable) noexcept;
 	void setMasterMuted(bool mute) noexcept;
-	int readCueTap(float* const* destChannels, int numChannels, int numSamples) noexcept;
+	const juce::AudioBuffer<float>& getLastPreFaderBuffer() const noexcept { return preFaderBuffer; }
+	int getLastPreFaderNumSamples() const noexcept { return lastPreFaderSamples; }
 
 	//==============================================================================
 
@@ -238,12 +238,10 @@ public:
 	std::atomic<double> filterTarget       { 0.0 };
 
 	//==============================================================================
-	// Headphone cue tap ring buffer
+	// Pre-fader tap buffer (owned by audio thread, read immediately by AudioEngine)
 
-	static constexpr int kCueFifoSize = 65536;
-	std::atomic<bool> cueTapEnabled { false };
-	juce::AbstractFifo cueFifo { kCueFifoSize };
-	juce::AudioBuffer<float> cueBuffer { 2, kCueFifoSize };
+	juce::AudioBuffer<float> preFaderBuffer { 2, 512 };
+	int lastPreFaderSamples = 0;
 
 private:
 	/// Allocation-free 2nd-order RBJ biquad for the HP/LP DJ filter.

@@ -954,6 +954,19 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 			return;
 		}
 		// Non-quantized: immediate
+		if (transportCuePreviewing && ! modeIsPlaying)
+		{
+			// Pressing Play while CUE is held: keep playing after release (H37).
+			transportCuePreviewing = false;
+			transportCuePreviewActive = false;
+			modeIsPlaying = true;
+			playButton.setButtonStyle(juce::DrawableButton::ButtonStyle::ImageFitted);
+			playButton.setToggleState(true, juce::NotificationType::dontSendNotification);
+			if (onCuePreviewStop)
+				onCuePreviewStop(deckIndex);
+			updateCuePointBtn();
+			return;
+		}
 		modeIsPlaying = !modeIsPlaying;
 		playButton.setButtonStyle(juce::DrawableButton::ButtonStyle::ImageFitted);
 		if (modeIsPlaying)
@@ -980,7 +993,9 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 
 	if (button == &cueButton)
 	{
-		if (onCueButtonClicked)
+		if (! headphoneDeviceAvailable && onHeadphoneSettingsRequested)
+			onHeadphoneSettingsRequested();
+		else if (onCueButtonClicked)
 			onCueButtonClicked(deckIndex);
 	}
 
@@ -1763,10 +1778,12 @@ void DeckGUI::finishLoadDeck() {
 
 	cueTargets.clear();
 
-	// Reset transport CUE point when a new track loads
+	// Reset transport CUE point when a new track loads (restored from cache below)
 	transportCuePos = -1.0;
 	transportCuePreviewing = false;
+	transportCuePreviewActive = false;
 	updateCuePointBtn();
+	updateTransportCueDisplays();
 
 	// Update current track identity early so async callbacks below can stale-guard against it.
 	currentTrackIdentity = t.identity;
@@ -1839,6 +1856,12 @@ void DeckGUI::finishLoadDeck() {
 			}
 
 			self->player->setTrimDb(cached.trimDb);
+			if (cached.cuePointRelative >= 0.0 && cached.cuePointRelative <= 1.0)
+			{
+				self->transportCuePos = cached.cuePointRelative;
+				self->updateCuePointBtn();
+				self->updateTransportCueDisplays();
+			}
 			self->updateGridBpmDisplay();
 		});
 	}
@@ -2773,8 +2796,39 @@ void DeckGUI::enqueueTrack(const track& t) {
  * Update the CUE button's visual state to reflect whether this deck is
  * currently routed to the headphone output.
  */
+void DeckGUI::setHeadphoneDeviceAvailable(bool available) noexcept
+{
+	if (headphoneDeviceAvailable == available)
+		return;
+
+	headphoneDeviceAvailable = available;
+	if (! available)
+	{
+		cueButton.setToggleState(false, juce::dontSendNotification);
+		cueButton.setColour(juce::DrawableButton::backgroundColourId,
+		                    juce::Colour(0xff6b2626).withAlpha(0.85f));
+		cueButton.setTooltip("No headphone device - click to open audio settings");
+	}
+	else
+	{
+		cueButton.setTooltip("Headphone cue - monitor this deck through your cue output");
+		cueButton.setColour(juce::DrawableButton::backgroundColourId,
+		                    juce::Colours::transparentBlack);
+	}
+	cueButton.repaint();
+}
+
 void DeckGUI::setCueActive(bool active) noexcept
 {
+	if (! headphoneDeviceAvailable)
+	{
+		cueButton.setToggleState(false, juce::dontSendNotification);
+		cueButton.setColour(juce::DrawableButton::backgroundColourId,
+		                    juce::Colour(0xff6b2626).withAlpha(0.85f));
+		cueButton.repaint();
+		return;
+	}
+
 	// Drive the toggle state so DrawableButton switches to the theme-tinted
 	// normalImageOn (set in the constructor via setImages).
 	cueButton.setToggleState(active, juce::dontSendNotification);
@@ -2789,47 +2843,23 @@ void DeckGUI::setCueActive(bool active) noexcept
 //==============================================================================
 
 /**
- * CuePointGuard::mouseDown - Handle the initial press of the transport CUE button.
- * - If no cue is set: store current playback position as the cue point.
- * - If cue is set and stopped: jump to cue position and start preview.
- * - If cue is set and playing: jump to cue and stop.
+ * CuePointGuard::mouseDown - Delegate left clicks on the transport CUE button
+ * to handleTransportCuePress() (Plan 04, H3: single code path).
  */
-void DeckGUI::CuePointGuard::mouseDown(const juce::MouseEvent& /* e */)
+void DeckGUI::CuePointGuard::mouseDown(const juce::MouseEvent& e)
 {
-	if (owner == nullptr || owner->player == nullptr) return;
-
-	// Case 1: No cue set yet - store current position and start preview on hold.
-	if (owner->transportCuePos < 0.0) {
-		owner->transportCuePos = owner->player->getPositionRelative();
-		owner->updateCuePointBtn();
-		if (! owner->player->isPlaying()) {
-			owner->player->setPositionRelative(owner->transportCuePos);
-			owner->player->start();
-			owner->transportCuePreviewing = true;
-		}
+	if (owner == nullptr || ! e.mods.isLeftButtonDown())
 		return;
-	}
 
-	// Case 2: Cue is set - handle preview logic based on playback state
-	if (owner->player->isPlaying()) {
-		// Playing: jump to cue and stop
-		owner->player->setPositionRelative(owner->transportCuePos);
-		owner->player->stop();
-	} else {
-		// Stopped: jump to cue and start preview
-		owner->player->setPositionRelative(owner->transportCuePos);
-		owner->player->start();
-		owner->transportCuePreviewing = true;
-	}
+	owner->handleTransportCuePress();
 }
 
 /**
  * CuePointGuard::mouseUp - Handle release of the transport CUE button.
- * If we were in preview mode (hold-to-preview), stop playback and return to cue position.
  */
-void DeckGUI::CuePointGuard::mouseUp(const juce::MouseEvent& /* e */)
+void DeckGUI::CuePointGuard::mouseUp(const juce::MouseEvent& e)
 {
-	if (owner == nullptr)
+	if (owner == nullptr || ! e.mods.isLeftButtonDown())
 		return;
 
 	owner->handleTransportCueRelease();
@@ -2837,48 +2867,87 @@ void DeckGUI::CuePointGuard::mouseUp(const juce::MouseEvent& /* e */)
 
 //==============================================================================
 
+void DeckGUI::updateTransportCueDisplays()
+{
+	for (auto* display : displays)
+		if (display != nullptr)
+			display->setTransportCuePoint(transportCuePos);
+}
+
 /**
- * Update the visual state of the transport CUE button.
- * When a cue is set (transportCuePos >= 0), the button background darkens slightly.
- * When no cue is set, the button stays white.
+ * Handle a press on the transport CUE button (Plan 04, H3 & H37):
+ * - Playing: jump to cue point (or 0.0 if unset) and stop.
+ * - Stopped AT cue point (within 10 ms): preview while held.
+ * - Stopped ELSEWHERE (or unset): set a new cue point here (snapped to the
+ *   nearest beat when quantize is enabled) and persist it with the track.
  */
 void DeckGUI::handleTransportCuePress()
 {
-	if (player == nullptr)
+	if (player == nullptr || ! player->isLoaded())
 		return;
 
-	// Mark that we're actively previewing (for visual feedback)
-	transportCuePreviewActive = true;
+	const double trackLen = player->getLengthInSeconds();
+	const double curRel   = player->getPositionRelative();
 
-	// Case 1: No cue set yet - store current playback position as the cue point.
-	if (transportCuePos < 0.0) {
-		transportCuePos = player->getPositionRelative();
+	// 1) Playing: jump to cue point and stop, keeping UI play state in sync.
+	if (player->isPlaying())
+	{
+		const double targetRel = (transportCuePos >= 0.0) ? transportCuePos : 0.0;
+		player->setPositionRelative(targetRel);
+		player->stop();
+		modeIsPlaying = false;
+		playButton.setToggleState(false, juce::NotificationType::dontSendNotification);
+		transportCuePreviewing = false;
+		transportCuePreviewActive = false;
 		updateCuePointBtn();
-		if (!player->isPlaying()) {
-			player->setPositionRelative(transportCuePos);
-			player->start();
-			transportCuePreviewing = true;
-			if (onCuePreviewStart)
-				onCuePreviewStart(deckIndex);
-		}
 		return;
 	}
 
-	// Case 2: Cue is set - handle preview logic based on playback state
-	if (player->isPlaying()) {
-		// Playing: jump to cue and stop
-		player->setPositionRelative(transportCuePos);
-		player->stop();
-	} else {
-		// Stopped: jump to cue and start preview
+	// 2) Stopped: check if we are within 10 ms of the existing cue point.
+	const bool hasCue = (transportCuePos >= 0.0 && transportCuePos <= 1.0);
+	const bool atCue  = hasCue && trackLen > 0.0
+	                  && (std::abs(curRel - transportCuePos) * trackLen <= 0.010);
+
+	if (atCue)
+	{
+		transportCuePreviewActive = true;
+		transportCuePreviewing = true;
 		player->setPositionRelative(transportCuePos);
 		player->start();
-		transportCuePreviewing = true;
 		if (onCuePreviewStart)
 			onCuePreviewStart(deckIndex);
+		updateCuePointBtn();
+		return;
 	}
-	// Update button visual to show theme color during hold
+
+	// 3) Stopped elsewhere (or no cue set): set a new movable cue point here.
+	double newCueRel = curRel;
+	const double quantInterval = getQuantizeIntervalSecs();
+	if (quantInterval > 0.0 && trackLen > 0.0)
+	{
+		const double curSecs = curRel * trackLen;
+		const BeatGrid& grid = player->getBeatGrid();
+		if (grid.bpm > 0.0)
+		{
+			const double beatDur = 60.0 / grid.bpm;
+			const double nearest = grid.gridOffsetSecs
+				+ std::round((curSecs - grid.gridOffsetSecs) / beatDur) * beatDur;
+			newCueRel = juce::jlimit(0.0, 1.0, nearest / trackLen);
+		}
+	}
+
+	transportCuePos = juce::jlimit(0.0, 1.0, newCueRel);
+	player->setPositionRelative(transportCuePos);
 	updateCuePointBtn();
+	updateTransportCueDisplays();
+
+	if (currentFileHash.isNotEmpty())
+	{
+		const double cueToSave = transportCuePos;
+		TrackDataCache::updateAsync(currentFileHash, [cueToSave](TrackData& d) {
+			d.cuePointRelative = cueToSave;
+		});
+	}
 }
 
 void DeckGUI::handleTransportCueRelease()
@@ -2886,12 +2955,15 @@ void DeckGUI::handleTransportCueRelease()
 	if (player == nullptr)
 		return;
 
-	// Clear preview-active flag before updating visuals
 	transportCuePreviewActive = false;
 
-	if (transportCuePreviewing) {
+	if (transportCuePreviewing)
+	{
 		player->stop();
-		player->setPositionRelative(transportCuePos);
+		if (transportCuePos >= 0.0)
+			player->setPositionRelative(transportCuePos);
+		modeIsPlaying = false;
+		playButton.setToggleState(false, juce::NotificationType::dontSendNotification);
 		transportCuePreviewing = false;
 		if (onCuePreviewStop)
 			onCuePreviewStop(deckIndex);

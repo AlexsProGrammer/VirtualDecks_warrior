@@ -74,80 +74,106 @@ MainComponent::MainComponent()
 	deckGUI1.onLoadButtonClicked = [this](int) { openSidebar(0); };
 	deckGUI2.onLoadButtonClicked = [this](int) { openSidebar(1); };
 
-	// Wire the CUE buttons: toggling routes that deck to the headphone output.
-	auto cueCb = [this](int deckIndex)
-	{
-		const int current = audioEngine.getCuedDeckIndex();
-		if (current == deckIndex)
-		{
-			// Same deck pressed again → turn off cue.
-			audioEngine.setCueDeck(-1);
-			deckGUI1.setCueActive(false);
-			deckGUI2.setCueActive(false);
-		}
-		else
-		{
-			audioEngine.setCueDeck(deckIndex);
-			deckGUI1.setCueActive(deckIndex == 0);
-			deckGUI2.setCueActive(deckIndex == 1);
-		}
-	};
+	// Wire the headphone CUE buttons independently per deck (does NOT mute master).
+	auto cueCb = [this](int deckIndex) { toggleCue(deckIndex); };
 	deckGUI1.onCueButtonClicked = cueCb;
 	deckGUI2.onCueButtonClicked = cueCb;
+
+	deckGUI1.onHeadphoneSettingsRequested = [this]() { openSettings(); };
+	deckGUI2.onHeadphoneSettingsRequested = [this]() { openSettings(); };
 
 	deckGUI1.onCuePreviewStart = [this](int) { startCuePreview(0); };
 	deckGUI1.onCuePreviewStop = [this](int) { stopCuePreview(0); };
 	deckGUI2.onCuePreviewStart = [this](int) { startCuePreview(1); };
 	deckGUI2.onCuePreviewStop = [this](int) { stopCuePreview(1); };
 
-	// Headphone / cue output device manager.
+	// Headphone / cue output device manager (use returned error string; no dead try/catch).
 	cueCallback.setEngine(&audioEngine);
 	{
 		auto savedState = AppSettings::loadHeadphoneDeviceState();
+		juce::String err;
 		if (savedState != nullptr)
 		{
-			try
+			err = cueDeviceManager.initialise(0, 2, savedState.get(), true);
+			if (err.isNotEmpty())
 			{
-				cueDeviceManager.initialise(0, 2, savedState.get(), true);
-			}
-			catch (const std::exception& e)
-			{
-				DBG("Warning: Failed to restore headphone device manager state: " << e.what());
-				try
-				{
-					cueDeviceManager.initialise(0, 2, nullptr, true);
-				}
-				catch (const std::exception& fallbackException)
-				{
-					DBG("Warning: Failed to open default headphone output: " << fallbackException.what());
-				}
+				DBG("Warning: Failed to restore headphone device state: " << err);
+				err = cueDeviceManager.initialise(0, 2, nullptr, true);
+				if (err.isNotEmpty())
+					DBG("Warning: Failed to open default headphone output: " << err);
 			}
 		}
 		else
 		{
-			try
-			{
-				cueDeviceManager.initialise(0, 2, nullptr, true);
-			}
-			catch (const std::exception& e)
-			{
-				DBG("Warning: Failed to initialize headphone device manager: " << e.what());
-			}
+			err = cueDeviceManager.initialise(0, 2, nullptr, true);
+			if (err.isNotEmpty())
+				DBG("Warning: Failed to initialize headphone device manager: " << err);
 		}
 	}
 
 	cueDeviceManager.addAudioCallback(&cueCallback);
 
-	// Load persisted output gains.
+	// Load persisted output gains & headphone routing settings.
 	const float savedMasterGain = AppSettings::loadMasterGain();
 	const float savedHeadphoneGain = AppSettings::loadHeadphoneGain();
+	const float savedCueMix = AppSettings::loadCueMasterMix();
+	const bool savedMuteOnCuePreview = AppSettings::loadMuteMasterOnCuePreview();
+	const bool savedUseOutputs34 = AppSettings::loadUseOutputs34ForHeadphones();
 	const int savedCrossfaderCurve = AppSettings::loadCrossfaderCurve();
 	startAtFirstHotCueSetting = AppSettings::loadStartAtFirstHotCue();
+
 	audioEngine.setMasterOutputGain(savedMasterGain);
 	audioEngine.setHeadphoneOutputGain(savedHeadphoneGain);
+	audioEngine.setCueMasterMix(savedCueMix);
+	audioEngine.setMuteMasterOnCuePreview(savedMuteOnCuePreview);
+	audioEngine.setUseOutputs34ForHeadphones(savedUseOutputs34);
 	audioEngine.setCrossfaderCurve((AudioEngine::CrossfaderCurve) savedCrossfaderCurve);
 	deckGUI1.setStartAtFirstHotCue(startAtFirstHotCueSetting);
 	deckGUI2.setStartAtFirstHotCue(startAtFirstHotCueSetting);
+
+	// Main mixer column headphone controls (volume & cue/master mix).
+	cueMixSlider.setRange(0.0, 1.0, 0.0);
+	cueMixSlider.setValue(savedCueMix, juce::dontSendNotification);
+	cueMixSlider.setColour(juce::Slider::rotarySliderFillColourId, UI::deck2Accent);
+	cueMixSlider.setColour(juce::Slider::thumbColourId, juce::Colours::white);
+	cueMixSlider.setTooltip("Cue / Master headphone mix (left = cue, right = master)");
+	cueMixSlider.onValueChange = [this]()
+	{
+		audioEngine.setCueMasterMix((float) cueMixSlider.getValue());
+	};
+	cueMixSlider.onDragEnd = [this]()
+	{
+		AppSettings::saveCueMasterMix((float) cueMixSlider.getValue());
+	};
+	addAndMakeVisible(cueMixSlider);
+
+	cueMixLabel.setFont(juce::Font(juce::FontOptions{ 10.0f }).boldened());
+	cueMixLabel.setColour(juce::Label::textColourId, UI::textSecondary);
+	cueMixLabel.setJustificationType(juce::Justification::centred);
+	addAndMakeVisible(cueMixLabel);
+
+	hpVolSlider.setRange(0.0, 1.0, 0.0);
+	hpVolSlider.setValue(savedHeadphoneGain, juce::dontSendNotification);
+	hpVolSlider.setColour(juce::Slider::rotarySliderFillColourId, UI::deck2Accent);
+	hpVolSlider.setColour(juce::Slider::thumbColourId, juce::Colours::white);
+	hpVolSlider.setTooltip("Headphone output volume");
+	hpVolSlider.onValueChange = [this]()
+	{
+		const float g = (float) hpVolSlider.getValue();
+		audioEngine.setHeadphoneOutputGain(g);
+		if (settingsPanel != nullptr)
+			settingsPanel->setHeadphoneGainDisplay(g);
+	};
+	hpVolSlider.onDragEnd = [this]()
+	{
+		AppSettings::saveHeadphoneGain((float) hpVolSlider.getValue());
+	};
+	addAndMakeVisible(hpVolSlider);
+
+	hpVolLabel.setFont(juce::Font(juce::FontOptions{ 10.0f }).boldened());
+	hpVolLabel.setColour(juce::Label::textColourId, UI::textSecondary);
+	hpVolLabel.setJustificationType(juce::Justification::centred);
+	addAndMakeVisible(hpVolLabel);
 
 	midiMapper.setActionCallback([this](Midi::MidiActionTarget target, int value, bool isPress) {
 		onMidiAction(target, value, isPress);
@@ -172,19 +198,37 @@ MainComponent::MainComponent()
 		deviceManager,
 		cueDeviceManager,
 		midiMapper,
-		[this]() { closeSettings(); },
+		[this]() { closeSettings(); updateHeadphoneDeviceStatus(); },
 		[this](float gain) { audioEngine.setMasterOutputGain(gain); },
-		[this](float gain) { audioEngine.setHeadphoneOutputGain(gain); },
+		[this](float gain) {
+			audioEngine.setHeadphoneOutputGain(gain);
+			hpVolSlider.setValue(gain, juce::dontSendNotification);
+		},
 		[this](bool enabled) {
 			startAtFirstHotCueSetting = enabled;
 			AppSettings::saveStartAtFirstHotCue(enabled);
 			deckGUI1.setStartAtFirstHotCue(enabled);
 			deckGUI2.setStartAtFirstHotCue(enabled);
 		},
+		[this](bool mute) {
+			audioEngine.setMuteMasterOnCuePreview(mute);
+		},
+		[this](bool use34) {
+			audioEngine.setUseOutputs34ForHeadphones(use34);
+			audioEngine.requestHeadphoneFifoReset();
+			updateHeadphoneDeviceStatus();
+		},
+		[this](bool active) {
+			cueCallback.setTestToneActive(active);
+		},
 		savedMasterGain,
 		savedHeadphoneGain,
-		startAtFirstHotCueSetting);
+		startAtFirstHotCueSetting,
+		savedMuteOnCuePreview,
+		savedUseOutputs34);
 	addChildComponent(*settingsPanel);
+
+	updateHeadphoneDeviceStatus();
 
 	// Settings gear - DrawableButton with SVG icons (normal + hover).
 	{
@@ -390,6 +434,25 @@ void MainComponent::prepareToPlay(int samplesPerBlockExpected, double sampleRate
 void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
 {
 	audioEngine.getNextAudioBlock(bufferToFill);
+
+	// Single-interface mode (Plan 04, step 5): write headphone mix to outputs 3/4 in the same callback.
+	if (audioEngine.getUseOutputs34ForHeadphones()
+	    && bufferToFill.buffer != nullptr
+	    && bufferToFill.buffer->getNumChannels() >= 4)
+	{
+		const auto& hpBuf = audioEngine.getHeadphoneMixBuffer();
+		const int len = juce::jmin(bufferToFill.numSamples, audioEngine.getHeadphoneMixNumSamples());
+		const float gain = audioEngine.getHeadphoneOutputGain();
+		const int start = bufferToFill.startSample;
+
+		for (int ch = 0; ch < 2; ++ch)
+		{
+			float* dst = bufferToFill.buffer->getWritePointer(2 + ch, start);
+			juce::FloatVectorOperations::copyWithMultiply(dst, hpBuf.getReadPointer(ch), gain, len);
+			if (len < bufferToFill.numSamples)
+				juce::FloatVectorOperations::clear(dst + len, bufferToFill.numSamples - len);
+		}
+	}
 }
 
 /**
@@ -513,12 +576,15 @@ void MainComponent::resized()
 	constexpr int kLabelH    = 14;
 
 	const int volSliderTop = deckY + 10 + kSettingsBtnSize + 16;
-	// Fixed height consumed below the vol slider: label + gap + knob + label + padding.
-	const int fixedBelow   = kLabelH + 8 + kKnobSize + kLabelH + 12;
+	const int hpKnobSize   = 38;
+	// Fixed height consumed below the vol slider: label + gap + filter knob + label + gap + HP/MIX knobs + label + padding.
+	const int fixedBelow   = kLabelH + 8 + kKnobSize + kLabelH + 8 + hpKnobSize + kLabelH + 12;
 	const int volSliderH   = std::max(kCrossFaderY - volSliderTop - fixedBelow, 40);
 	const int volLabelY    = volSliderTop + volSliderH + 4;
 	const int filterKnobY  = volLabelY + kLabelH + 8;
 	const int filterLabelY = filterKnobY + kKnobSize + 4;
+	const int hpKnobY      = filterLabelY + kLabelH + 6;
+	const int hpLabelY     = hpKnobY + hpKnobSize + 2;
 
 	// Deck 1 - left half of mixer (centre at mixX + halfCol/2).
 	const int col1 = mixX + halfCol / 2;
@@ -526,6 +592,8 @@ void MainComponent::resized()
 	vol1Label.setBounds    (col1 - 20,             volLabelY,    40,        kLabelH);
 	filter1Slider.setBounds(col1 - kKnobSize / 2,  filterKnobY,  kKnobSize, kKnobSize);
 	filter1Label.setBounds (col1 - kKnobSize / 2,  filterLabelY, kKnobSize, kLabelH);
+	cueMixSlider.setBounds (col1 - hpKnobSize / 2, hpKnobY,      hpKnobSize, hpKnobSize);
+	cueMixLabel.setBounds  (col1 - hpKnobSize / 2, hpLabelY,     hpKnobSize, kLabelH);
 
 	// Deck 2 - right half of mixer (centre at mixX + halfCol + halfCol/2).
 	const int col2 = mixX + halfCol + halfCol / 2;
@@ -533,6 +601,8 @@ void MainComponent::resized()
 	vol2Label.setBounds    (col2 - 20,             volLabelY,    40,        kLabelH);
 	filter2Slider.setBounds(col2 - kKnobSize / 2,  filterKnobY,  kKnobSize, kKnobSize);
 	filter2Label.setBounds (col2 - kKnobSize / 2,  filterLabelY, kKnobSize, kLabelH);
+	hpVolSlider.setBounds  (col2 - hpKnobSize / 2, hpKnobY,      hpKnobSize, hpKnobSize);
+	hpVolLabel.setBounds   (col2 - hpKnobSize / 2, hpLabelY,     hpKnobSize, kLabelH);
 
 	// ── Settings panel (full-width, slides from top) ──────────────────────────
 	if (settingsPanel != nullptr)
@@ -649,51 +719,72 @@ void MainComponent::closeSettings()
 
 void MainComponent::toggleCue(int deckIndex)
 {
-	const int current = audioEngine.getCuedDeckIndex();
-	if (current == deckIndex)
-	{
-		audioEngine.setCueDeck(-1);
-		deckGUI1.setCueActive(false);
-		deckGUI2.setCueActive(false);
-	}
-	else
-	{
-		audioEngine.setCueDeck(deckIndex);
-		deckGUI1.setCueActive(deckIndex == 0);
-		deckGUI2.setCueActive(deckIndex == 1);
-	}
+	if (deckIndex != 0 && deckIndex != 1)
+		return;
+
+	audioEngine.toggleHeadphoneCue(deckIndex);
+	deckGUI1.setCueActive(audioEngine.isDeckInHeadphones(0));
+	deckGUI2.setCueActive(audioEngine.isDeckInHeadphones(1));
 }
 
 void MainComponent::startCuePreview(int deckIndex)
 {
-	if (cuePreviewActive)
+	if (deckIndex != 0 && deckIndex != 1)
 		return;
 
-	cuePreviewSavedDeckIndex = audioEngine.getCuedDeckIndex();
-	cuePreviewActive = true;
-	audioEngine.setCueDeck(deckIndex);
-	deckGUI1.setCueActive(deckIndex == 0);
-	deckGUI2.setCueActive(deckIndex == 1);
+	audioEngine.setCuePreview(deckIndex, true);
+	deckGUI1.setCueActive(audioEngine.isDeckInHeadphones(0));
+	deckGUI2.setCueActive(audioEngine.isDeckInHeadphones(1));
 }
 
 void MainComponent::stopCuePreview(int deckIndex)
 {
-	if (!cuePreviewActive)
+	if (deckIndex != 0 && deckIndex != 1)
 		return;
 
-	cuePreviewActive = false;
-	if (cuePreviewSavedDeckIndex == deckIndex || cuePreviewSavedDeckIndex == -1)
+	audioEngine.setCuePreview(deckIndex, false);
+	deckGUI1.setCueActive(audioEngine.isDeckInHeadphones(0));
+	deckGUI2.setCueActive(audioEngine.isDeckInHeadphones(1));
+}
+
+void MainComponent::updateHeadphoneDeviceStatus()
+{
+	auto* masterDev = deviceManager.getCurrentAudioDevice();
+	auto* hpDev     = cueDeviceManager.getCurrentAudioDevice();
+
+	const bool use34 = audioEngine.getUseOutputs34ForHeadphones();
+	const int masterOutCount = (masterDev != nullptr) ? masterDev->getActiveOutputChannels().countNumberOfSetBits() : 0;
+
+	bool available = false;
+	juce::String warning;
+
+	if (use34)
 	{
-		audioEngine.setCueDeck(-1);
-		deckGUI1.setCueActive(false);
-		deckGUI2.setCueActive(false);
+		available = (masterOutCount >= 4);
+		if (! available)
+			warning = "Master device has fewer than 4 active outputs. Enable outputs 3/4 or select a separate headphone device.";
 	}
 	else
 	{
-		audioEngine.setCueDeck(cuePreviewSavedDeckIndex);
-		deckGUI1.setCueActive(cuePreviewSavedDeckIndex == 0);
-		deckGUI2.setCueActive(cuePreviewSavedDeckIndex == 1);
+		available = (hpDev != nullptr && hpDev->getActiveOutputChannels().countNumberOfSetBits() > 0);
+		if (! available)
+		{
+			warning = "No headphone output device selected.";
+		}
+		else if (masterDev != nullptr && masterDev->getName() == hpDev->getName()
+		         && masterDev->getActiveOutputChannels().intersects(hpDev->getActiveOutputChannels()))
+		{
+			warning = "Warning: Headphones and Master share the same outputs. The audience will hear your cue!";
+		}
 	}
+
+	deckGUI1.setHeadphoneDeviceAvailable(available);
+	deckGUI2.setHeadphoneDeviceAvailable(available);
+	deckGUI1.setCueActive(audioEngine.isDeckInHeadphones(0));
+	deckGUI2.setCueActive(audioEngine.isDeckInHeadphones(1));
+
+	if (settingsPanel != nullptr)
+		settingsPanel->setHeadphoneWarning(warning);
 }
 
 void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool isPress)
@@ -933,7 +1024,7 @@ void MainComponent::timerCallback()
 		auto& gui = (deck == 0 ? deckGUI1 : deckGUI2);
 
 		currentState.playing[deck] = player.isPlaying();
-		currentState.cueActive[deck] = audioEngine.getCuedDeckIndex() == deck;
+		currentState.cueActive[deck] = audioEngine.isDeckInHeadphones(deck);
 		currentState.beatFxOn[deck] = gui.isBeatFxOn();
 		currentState.loopActive[deck] = player.isLooping();
 		currentState.sync[deck] = beatSyncManager.isSynced(deck);

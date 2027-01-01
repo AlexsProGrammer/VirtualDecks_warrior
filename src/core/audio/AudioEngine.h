@@ -102,8 +102,76 @@ public:
 	void removeListener(Listener* l);
 
 	//==============================================================================
-	// Headphone cue routing
+	// Headphone cue routing (Plan 04: independent per deck)
 
+	/// Toggle or set the headphone button for a deck (does NOT mute the master).
+	void setHeadphoneCue(int deckIndex, bool on) noexcept;
+	bool isHeadphoneCueOn(int deckIndex) const noexcept;
+	bool toggleHeadphoneCue(int deckIndex) noexcept;
+
+	/// Set whether transport CUE hold-to-preview is active on a deck.
+	void setCuePreview(int deckIndex, bool active) noexcept;
+	bool isCuePreviewActive(int deckIndex) const noexcept;
+
+	/// True if the deck should be heard in the headphones (button OR preview).
+	bool isDeckInHeadphones(int deckIndex) const noexcept;
+
+	/// Mute a deck on the master while CUE hold-to-preview is active (default true).
+	void setMuteMasterOnCuePreview(bool mute) noexcept;
+	bool getMuteMasterOnCuePreview() const noexcept;
+
+	/// Cue/master mix in headphones: 0.0 = cue only, 1.0 = master only.
+	void setCueMasterMix(float mix) noexcept
+	{
+		cueMasterMix.store(juce::jlimit(0.0f, 1.0f, mix), std::memory_order_release);
+	}
+	float getCueMasterMix() const noexcept
+	{
+		return cueMasterMix.load(std::memory_order_acquire);
+	}
+
+	/// Route headphones directly to outputs 3/4 of the master audio interface.
+	void setUseOutputs34ForHeadphones(bool use) noexcept
+	{
+		useOutputs34ForHeadphones.store(use, std::memory_order_release);
+	}
+	bool getUseOutputs34ForHeadphones() const noexcept
+	{
+		return useOutputs34ForHeadphones.load(std::memory_order_acquire);
+	}
+
+	/// Current master audio sample rate (written in prepareToPlay).
+	double getMasterSampleRate() const noexcept
+	{
+		return masterSampleRate.load(std::memory_order_acquire);
+	}
+
+	/// Ask the headphone reading thread to clear its FIFO safely (never resets from UI thread).
+	void requestHeadphoneFifoReset() noexcept
+	{
+		headphoneResetRequested.store(true, std::memory_order_release);
+	}
+
+	/// Consume a pending FIFO reset flag (reading thread only).
+	bool consumeHeadphoneFifoReset() noexcept
+	{
+		return headphoneResetRequested.exchange(false, std::memory_order_acq_rel);
+	}
+
+	/// Reset the headphone FIFO (reading thread only).
+	void resetHeadphoneFifo() noexcept { headphoneFifo.reset(); }
+
+	/// Number of stereo frames currently available in the headphone FIFO.
+	int getHeadphoneFifoAvailable() const noexcept { return headphoneFifo.getNumReady(); }
+
+	/// Read stereo frames from the headphone FIFO (reading thread only).
+	int readHeadphoneMix(float* destL, float* destR, int numSamples) noexcept;
+
+	/// Latest block's finished headphone mix (stereo, audio thread only, for outputs 3/4).
+	const juce::AudioBuffer<float>& getHeadphoneMixBuffer() const noexcept { return headphoneMixBuffer; }
+	int getHeadphoneMixNumSamples() const noexcept { return lastHeadphoneMixSamples; }
+
+	/// Legacy convenience wrapper (keeps single-deck callers compiling if any).
 	void setCueDeck(int deckIndex) noexcept;
 	int getCuedDeckIndex() const noexcept;
 	DJAudioPlayer* getCuedPlayer() noexcept;
@@ -194,15 +262,35 @@ public:
 	std::atomic<int>   loadGeneration[2] { {0}, {0} };
 	std::atomic<float> loadProgress[2]   { {0.0f}, {0.0f} };
 
-	std::atomic<int>   cueDeckIndex { -1 };
+	std::atomic<bool>  headphoneOn[2] { {false}, {false} };
+	std::atomic<bool>  previewing[2]  { {false}, {false} };
+	std::atomic<bool>  muteMasterOnCuePreview { true };
+	std::atomic<float> cueMasterMix { 0.0f };
+	std::atomic<bool>  useOutputs34ForHeadphones { false };
+	std::atomic<bool>  headphoneResetRequested { false };
+	std::atomic<double> masterSampleRate { 44100.0 };
 	std::atomic<float> masterOutputGain { 1.0f };
 	std::atomic<float> headphoneOutputGain { 1.0f };
 	std::atomic<int>   crossfaderCurve { (int) CrossfaderCurve::Smooth };
 	std::atomic<bool>  masterLimiting { false };
 
+	static constexpr int kHeadphoneFifoSize = 32768;
+
 private:
+	void updateDeckMasterMute(int deckIndex) noexcept;
+
 	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> masterGainSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cueMixSmoother;
 	juce::dsp::Limiter<float> masterLimiter;
+
+	// Scratch buffers resized in prepareToPlay (no allocation on audio thread).
+	juce::AudioBuffer<float> deckBuffer[2];
+	juce::AudioBuffer<float> headphoneMixBuffer { 2, 512 };
+	int lastHeadphoneMixSamples = 0;
+
+	// Single lock-free stereo ring buffer for the finished headphone mix.
+	juce::AbstractFifo headphoneFifo { kHeadphoneFifoSize };
+	juce::AudioBuffer<float> headphoneFifoBuffer { 2, kHeadphoneFifoSize };
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };

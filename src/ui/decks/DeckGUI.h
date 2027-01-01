@@ -102,6 +102,15 @@ public:
 	/// MainComponent uses this to toggle the shared lock state and update both decks' button visuals.
 	std::function<void(int band)> onChainButtonClicked;
 
+	/// Optional callback fired when the user clicks the headphone CUE button
+	/// while no headphone device is available (opens audio settings).
+	std::function<void()> onHeadphoneSettingsRequested;
+
+	/// Update whether a headphone output device is available.
+	/// When false, the headphone button displays a clear warning state and
+	/// clicking it opens the audio settings panel.
+	void setHeadphoneDeviceAvailable(bool available) noexcept;
+
 	/// Update the visual state of the CUE button (lit = active, unlit = inactive).
 	void setCueActive(bool active) noexcept;
 
@@ -665,11 +674,17 @@ public:
 	/// True while actively previewing (mouse hold or MIDI hold); used for button visual feedback
 	bool transportCuePreviewActive { false };
 
+	/// True when a headphone output device is available (or outputs 3/4 mode is active).
+	bool headphoneDeviceAvailable { true };
+
 	/// Guard to capture mouseDown/mouseUp on cuePointBtn for hold-to-preview
 	CuePointGuard cuePointGuard;
 
 	/// Update visual state of the cue point button (glow when cue is set)
 	void updateCuePointBtn();
+
+	/// Push transportCuePos to all attached waveform displays.
+	void updateTransportCueDisplays();
 
 	RightClickGuard playBtnGuard, loadBtnGuard, cueBtnGuard, fastSyncGuard;
 

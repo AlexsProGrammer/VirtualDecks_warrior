@@ -71,11 +71,8 @@ public:
 	/// Stop the hold-to-preview transport cue and restore prior headphone routing.
 	void stopCuePreview(int deckIndex);
 
-	/// Saved deck index before a preview started, used to restore headphone routing.
-	int cuePreviewSavedDeckIndex { -1 };
-
-	/// True while a hold-to-preview cue is active.
-	bool cuePreviewActive { false };
+	/// Check master & headphone device availability / overlap and update UI state.
+	void updateHeadphoneDeviceStatus();
 	//==============================================================================
 
 	/**
@@ -221,6 +218,16 @@ private:
 
 	/// Labels for the mixer column controls.
 	juce::Label vol1Label, vol2Label, filter1Label, filter2Label;
+
+	/// Headphone cue/master mix knob (0 = cue only, 1 = master only).
+	juce::Slider cueMixSlider{ juce::Slider::SliderStyle::RotaryVerticalDrag,
+	                           juce::Slider::TextEntryBoxPosition::NoTextBox };
+	juce::Label cueMixLabel{ "cueMixLabel", "MIX" };
+
+	/// Headphone output volume knob in the main mixer column.
+	juce::Slider hpVolSlider{ juce::Slider::SliderStyle::RotaryVerticalDrag,
+	                          juce::Slider::TextEntryBoxPosition::NoTextBox };
+	juce::Label hpVolLabel{ "hpVolLabel", "HP" };
 
 	/// Per-deck library sidebars. Slide in from the opposite side of the deck.
 	std::unique_ptr<DeckLibrarySidebar> sidebar1;

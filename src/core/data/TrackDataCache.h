@@ -50,6 +50,9 @@ struct TrackData {
 	/// Whether the loop was active when saved.
 	bool loopActive = false;
 
+	/// Saved transport CUE point relative position (0.0 .. 1.0). -1.0 means unset.
+	double cuePointRelative = -1.0;
+
 	/// Per-track trim gain in dB (-12.0 to +12.0). Defaults to 0.0 for old cache files.
 	double trimDb = 0.0;
 };

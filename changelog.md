@@ -2,6 +2,23 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.10] - 2027-01-01
+
+Plan 04 – Headphone cue (`H2`, `H3`, `H4`, `H5`, `H37`, `M7`).
+
+### Added
+- **Independent per-deck cue routing (H2):** Replaced single `cueDeckIndex` / `cuePreviewActive` / `cuePreviewSavedDeckIndex` with independent atomic `headphoneOn[2]` and `previewing[2]` flags in `AudioEngine`. A deck is routed to headphones whenever either is true; the headphone button no longer mutes the master, while holding CUE preview optionally mutes the deck on the master via a 5 ms ramp (configurable in Settings → General, default on).
+- **Cue/master mix and main-window headphone controls (H4):** Added `cueMixSlider` (`MIX`) and `hpVolSlider` (`HP`) to the mixer column in `MainComponent`, persisted in `AppSettings`, blending pre-fader cue audio with the master output.
+- **Single-interface outputs 3/4 mode (H5):** Added `useOutputs34ForHeadphones` option in `SettingsPanel` and `AppSettings` so 4+ output audio interfaces can write master to outputs 1/2 and headphones to outputs 3/4 in the same callback with a shared clock.
+- **Movable, saved transport cue point (H37):** Saved `cuePointRelative` in `TrackDataCache` (defaulting to `-1.0` for older cache files), snapped newly set cue points to the nearest beat when quantize is enabled, kept playback running when pressing Play while CUE is held, and rendered a dedicated amber cue marker with a top flag on `WaveformDisplay` and `ZoomedWaveform`.
+- **Headphone device status & test tone (H4):** Added a `"no headphone device"` state on the deck headphone buttons (clicking opens audio settings), a warning banner in `SettingsPanel` when master and headphones share the same outputs, and a `"Test headphones"` toggle wired to `CueAudioCallback`'s 1 kHz test tone.
+- **Plan 04 engine tests:** Replaced the old H2 master-mute test in `tests/EngineTests.cpp` with tests verifying pre-fader cue with fader at zero, CUE preview with the headphone button already on, simultaneous dual-deck previews released in any order, and cue/master mix blending.
+
+### Changed
+- **Single CUE button code path (H3):** `DeckGUI::CuePointGuard::mouseDown` now delegates left clicks directly to `handleTransportCuePress()`, removing duplicated logic and keeping `modeIsPlaying` / `playButton` in sync when CUE stops playback.
+- **Single headphone mix queue with resampling & drift correction (H5, M7):** Replaced per-deck cue ring buffers in `DJAudioPlayer` with a single stereo `headphoneMix` FIFO in `AudioEngine`. Rewrote `CueAudioCallback` to start playback once ~20 ms are buffered, perform linear sample-rate conversion with ±0.5% proportional drift correction, reset the queue safely via an atomic flag on the reading thread, and skip ahead to 20 ms with a 2 ms fade if latency exceeds 100 ms.
+- **Audio device init error handling (H4):** Replaced the dead `try/catch` around `cueDeviceManager.initialise()` in `MainComponent` with checks on the returned error string.
+
 ## [0.9.9] - 2027-01-01
 
 Plan 03 – Audio engine and transport (`H1`, `H6`, `H11`, `M1`, `M2`, `M3`, `M4`, `M5`).

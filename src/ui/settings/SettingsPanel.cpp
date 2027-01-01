@@ -11,16 +11,24 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
                              std::function<void(float)> masterGainSetter,
                              std::function<void(float)> headphoneGainSetter,
                              std::function<void(bool)>  startAtFirstHotCueSetter,
+                             std::function<void(bool)>  muteOnCuePreviewSetter,
+                             std::function<void(bool)>  useOutputs34Setter,
+                             std::function<void(bool)>  testToneSetter,
                              float                      initialMasterGain,
                              float                      initialHeadphoneGain,
-                             bool                       initialStartAtFirstHotCue)
+                             bool                       initialStartAtFirstHotCue,
+                             bool                       initialMuteOnCuePreview,
+                             bool                       initialUseOutputs34)
 	: closeCallback(std::move(onClose)),
 	  masterGainCallback(std::move(masterGainSetter)),
 	  headphoneGainCallback(std::move(headphoneGainSetter)),
 	  startAtFirstHotCueCallback(std::move(startAtFirstHotCueSetter)),
+	  muteOnCuePreviewCallback(std::move(muteOnCuePreviewSetter)),
+	  useOutputs34Callback(std::move(useOutputs34Setter)),
+	  testToneCallback(std::move(testToneSetter)),
 	  masterManager(masterManager),
 	  headphoneManager(headphoneManager),
-	  masterSelector   (masterManager,    0, 0, 2, 2, false, false, true, false),
+	  masterSelector   (masterManager,    0, 0, 2, 4, false, false, true, false),
 	  headphoneSelector(headphoneManager, 0, 0, 2, 2, false, false, true, false),
 	  midiPanel(midiMapper)
 {
@@ -34,6 +42,7 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 
 	generalPanel.addAndMakeVisible(generalHeaderLabel);
 	generalPanel.addAndMakeVisible(startAtFirstHotCueToggle);
+	generalPanel.addAndMakeVisible(muteOnCuePreviewToggle);
 
 	generalHeaderLabel.setFont(juce::Font(juce::FontOptions{ 13.0f }).boldened());
 	generalHeaderLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -41,6 +50,9 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 
 	audioPanel.addAndMakeVisible(masterLabel);
 	audioPanel.addAndMakeVisible(headphoneLabel);
+	audioPanel.addAndMakeVisible(headphoneWarningLabel);
+	audioPanel.addAndMakeVisible(useOutputs34Toggle);
+	audioPanel.addAndMakeVisible(testHeadphonesBtn);
 	audioPanel.addAndMakeVisible(masterSelector);
 	audioPanel.addAndMakeVisible(headphoneSelector);
 	audioPanel.addAndMakeVisible(masterVolLabel);
@@ -54,9 +66,35 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	masterLabel.setFont(juce::Font(juce::FontOptions{ 13.0f }).boldened());
 	masterLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 
-	headphoneLabel.setText("Headphone / CUE Output  (use JACK type for per-sink routing)", juce::dontSendNotification);
+	headphoneLabel.setText("Headphone / CUE Output  (outputs 3/4 recommended if available)", juce::dontSendNotification);
 	headphoneLabel.setFont(juce::Font(juce::FontOptions{ 13.0f }).boldened());
 	headphoneLabel.setColour(juce::Label::textColourId, UI::deck2Accent);
+
+	headphoneWarningLabel.setFont(juce::Font(juce::FontOptions{ 11.0f }).boldened());
+	headphoneWarningLabel.setColour(juce::Label::textColourId, UI::accentWarning);
+	headphoneWarningLabel.setJustificationType(juce::Justification::centredLeft);
+	headphoneWarningLabel.setVisible(false);
+
+	useOutputs34Toggle.setToggleState(initialUseOutputs34, juce::dontSendNotification);
+	useOutputs34Toggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white);
+	useOutputs34Toggle.onClick = [this]
+	{
+		const bool on = useOutputs34Toggle.getToggleState();
+		AppSettings::saveUseOutputs34ForHeadphones(on);
+		if (useOutputs34Callback)
+			useOutputs34Callback(on);
+	};
+
+	testHeadphonesBtn.setClickingTogglesState(true);
+	testHeadphonesBtn.setColour(juce::TextButton::buttonColourId, UI::bgCard);
+	testHeadphonesBtn.setColour(juce::TextButton::buttonOnColourId, UI::deck2Accent.withAlpha(0.85f));
+	testHeadphonesBtn.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+	testHeadphonesBtn.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+	testHeadphonesBtn.onClick = [this]
+	{
+		if (testToneCallback)
+			testToneCallback(testHeadphonesBtn.getToggleState());
+	};
 
 	masterVolLabel.setFont(juce::Font(juce::FontOptions{ 11.0f }));
 	masterVolLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -115,6 +153,16 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 			startAtFirstHotCueCallback(startAtFirstHotCueToggle.getToggleState());
 	};
 
+	muteOnCuePreviewToggle.setToggleState(initialMuteOnCuePreview, juce::dontSendNotification);
+	muteOnCuePreviewToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white);
+	muteOnCuePreviewToggle.onClick = [this]
+	{
+		const bool on = muteOnCuePreviewToggle.getToggleState();
+		AppSettings::saveMuteMasterOnCuePreview(on);
+		if (muteOnCuePreviewCallback)
+			muteOnCuePreviewCallback(on);
+	};
+
 	closeButton.setColour(juce::TextButton::buttonColourId,
 	                      juce::Colour::fromRGBA(80, 80, 80, 200));
 	closeButton.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
@@ -129,7 +177,12 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 			AppSettings::saveHeadphoneDeviceState(xml.get());
 
 		if (closeCallback)
+		{
+			if (testToneCallback)
+				testToneCallback(false);
+			testHeadphonesBtn.setToggleState(false, juce::dontSendNotification);
 			closeCallback();
+		}
 	};
 
 	generalTabBtn.onClick = [this] { showTab(0); };
@@ -139,7 +192,24 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	showTab(1);
 }
 
-SettingsPanel::~SettingsPanel() = default;
+SettingsPanel::~SettingsPanel()
+{
+	if (testToneCallback)
+		testToneCallback(false);
+}
+
+void SettingsPanel::setHeadphoneWarning(const juce::String& warningText)
+{
+	headphoneWarningLabel.setText(warningText, juce::dontSendNotification);
+	headphoneWarningLabel.setVisible(warningText.isNotEmpty());
+	resized();
+}
+
+void SettingsPanel::setHeadphoneGainDisplay(float gain)
+{
+	headphoneVolSlider.setValue(gain, juce::dontSendNotification);
+	headphoneVolDisplayLabel.setText(juce::String::formatted("%.2f", gain), juce::dontSendNotification);
+}
 
 void SettingsPanel::paint(juce::Graphics& g)
 {
@@ -199,14 +269,19 @@ void SettingsPanel::resized()
 		auto generalArea = generalPanel.getLocalBounds().reduced(16);
 		generalHeaderLabel.setBounds(16, 16, generalArea.getWidth() - 32, 24);
 		startAtFirstHotCueToggle.setBounds(16, 50, generalArea.getWidth() - 32, 28);
+		muteOnCuePreviewToggle.setBounds(16, 84, generalArea.getWidth() - 32, 28);
 		generalHeaderLabel.setVisible(true);
 		startAtFirstHotCueToggle.setVisible(true);
+		muteOnCuePreviewToggle.setVisible(true);
 	}
 
 	if (audioPanel.isVisible()) {
 		auto audioArea = audioPanel.getLocalBounds().reduced(8);
 		const int labelH = 22;
 		const int sliderH = 80;
+
+		if (headphoneWarningLabel.isVisible())
+			headphoneWarningLabel.setBounds(audioArea.removeFromBottom(24));
 
 		auto leftCol = audioArea.removeFromLeft(audioArea.getWidth() / 2);
 		auto rightCol = audioArea.withTrimmedLeft(8);
@@ -223,6 +298,11 @@ void SettingsPanel::resized()
 		masterVolSlider.setBounds(masterVolArea);
 
 		headphoneLabel.setBounds(rightCol.removeFromTop(labelH));
+		auto optionsRow = rightCol.removeFromTop(26);
+		testHeadphonesBtn.setBounds(optionsRow.removeFromRight(130));
+		optionsRow.removeFromRight(6);
+		useOutputs34Toggle.setBounds(optionsRow);
+
 		auto headphoneSelectorArea = rightCol;
 		headphoneSelectorArea.removeFromBottom(sliderH);
 		headphoneSelector.setBounds(headphoneSelectorArea);

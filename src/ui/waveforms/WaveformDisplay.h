@@ -96,6 +96,13 @@ public:
 	void setLoopRegion(double inRelative, double outRelative, bool active);
 
 	/**
+	 * Set the movable transport CUE marker position.
+	 *
+	 * @param relativePos Relative position (0 to 1), or -1 if unset
+	 */
+	void setTransportCuePoint(double relativePos);
+
+	/**
 	 * Install the 3-band waveform colour data computed by WaveformBandAnalyzer.
 	 * When set, paint() renders per-pixel-column RGB tinting (low=R, mid=G,
 	 * high=B). Pass nullptr (or default-construct) to revert to theme colour.
@@ -241,6 +248,9 @@ protected:
 
 	/// Whether loop is currently active
 	bool loopIsActive = false;
+
+	/// Movable transport CUE point relative position (-1 if unset)
+	double transportCueRel = -1.0;
 
 	/// Optional 3-band colour data for the waveform (nullptr → fall back to theme colour).
 	BandDataPtr bandData;

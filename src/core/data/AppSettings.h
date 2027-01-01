@@ -99,4 +99,35 @@ namespace AppSettings
 	 * Save the crossfader curve index (0 = Smooth, 1 = Linear, 2 = Cut).
 	 */
 	void saveCrossfaderCurve(int curveIndex);
+
+	/**
+	 * Load the cue/master headphone mix (0.0 = cue only, 1.0 = master only).
+	 */
+	float loadCueMasterMix();
+
+	/**
+	 * Save the cue/master headphone mix.
+	 */
+	void saveCueMasterMix(float mix);
+
+	/**
+	 * Load whether holding transport CUE mutes that deck on the master output.
+	 * Defaults to true.
+	 */
+	bool loadMuteMasterOnCuePreview();
+
+	/**
+	 * Save whether holding transport CUE mutes that deck on the master output.
+	 */
+	void saveMuteMasterOnCuePreview(bool mute);
+
+	/**
+	 * Load whether headphones should use outputs 3/4 of the master audio interface.
+	 */
+	bool loadUseOutputs34ForHeadphones();
+
+	/**
+	 * Save whether headphones should use outputs 3/4 of the master audio interface.
+	 */
+	void saveUseOutputs34ForHeadphones(bool use);
 } // namespace AppSettings

@@ -59,15 +59,118 @@ public:
 			expectGreaterThan(render(engine, 1.0), 0.1f);
 		}
 
-		beginTest("H2: cueing the same deck twice keeps it off the master");
+		beginTest("H2: headphone button on with fader down sends signal to headphones, silence to master");
 		{
 			AudioEngine engine(formats);
 			engine.prepareToPlay(kBlock, kRate);
 			loadSignal(engine.getPlayer(0), 20.0, tone);
+			engine.getPlayer(0).setGain(0.0, true);
+			engine.setHeadphoneCue(0, true);
 			engine.getPlayer(0).start();
-			engine.setCueDeck(0);
-			engine.setCueDeck(0);
-			expectLessThan(render(engine, 1.0), 0.001f);
+
+			juce::AudioBuffer<float> buf(2, kBlock);
+			double masterSq = 0.0;
+			double hpSq = 0.0;
+			const int blocks = (int) (0.5 * kRate / kBlock);
+			for (int b = 0; b < blocks; ++b)
+			{
+				buf.clear();
+				engine.getNextAudioBlock({ &buf, 0, kBlock });
+				const auto& hp = engine.getHeadphoneMixBuffer();
+				for (int i = 0; i < kBlock; ++i)
+				{
+					const float ms = buf.getSample(0, i);
+					const float hs = hp.getSample(0, i);
+					masterSq += ms * ms;
+					hpSq += hs * hs;
+				}
+			}
+			const float masterRms = (float) std::sqrt(masterSq / (blocks * kBlock));
+			const float hpRms     = (float) std::sqrt(hpSq / (blocks * kBlock));
+			expectLessThan(masterRms, 0.001f);
+			expectGreaterThan(hpRms, 0.1f);
+		}
+
+		beginTest("H2: preview with headphone button already on keeps master silent and button on afterwards");
+		{
+			AudioEngine engine(formats);
+			engine.prepareToPlay(kBlock, kRate);
+			loadSignal(engine.getPlayer(0), 20.0, tone);
+			engine.getPlayer(0).setGain(1.0, true);
+			engine.setHeadphoneCue(0, true);
+			engine.setCuePreview(0, true);
+			engine.getPlayer(0).start();
+
+			// Warm up the 5 ms cue mute ramp, then measure master silence.
+			render(engine, 0.1);
+			expectLessThan(render(engine, 0.5), 0.001f);
+			expect(engine.isHeadphoneCueOn(0));
+			expect(engine.isDeckInHeadphones(0));
+
+			engine.setCuePreview(0, false);
+			expect(engine.isHeadphoneCueOn(0));
+			expect(engine.isDeckInHeadphones(0));
+			// After preview ends, master resumes (fader is up).
+			render(engine, 0.1);
+			expectGreaterThan(render(engine, 0.5), 0.1f);
+		}
+
+		beginTest("H2: preview both decks simultaneously and release in any order");
+		{
+			AudioEngine engine(formats);
+			engine.prepareToPlay(kBlock, kRate);
+			engine.setHeadphoneCue(0, false);
+			engine.setHeadphoneCue(1, false);
+			engine.setCuePreview(0, true);
+			engine.setCuePreview(1, true);
+			expect(engine.isDeckInHeadphones(0));
+			expect(engine.isDeckInHeadphones(1));
+
+			engine.setCuePreview(1, false);
+			expect(engine.isDeckInHeadphones(0));
+			expect(! engine.isDeckInHeadphones(1));
+
+			engine.setCuePreview(0, false);
+			expect(! engine.isDeckInHeadphones(0));
+			expect(! engine.isDeckInHeadphones(1));
+		}
+
+		beginTest("H4: cue/master mix blends from cue-only to master-only");
+		{
+			AudioEngine engine(formats);
+			engine.prepareToPlay(kBlock, kRate);
+			loadSignal(engine.getPlayer(0), 10.0, tone);
+			engine.getPlayer(0).setGain(0.0, true);
+			engine.setHeadphoneCue(0, true);
+			engine.getPlayer(0).start();
+
+			juce::AudioBuffer<float> buf(2, kBlock);
+			auto measureHpRms = [&](float mix) -> float
+			{
+				engine.setCueMasterMix(mix);
+				for (int b = 0; b < 4; ++b)
+				{
+					buf.clear();
+					engine.getNextAudioBlock({ &buf, 0, kBlock });
+				}
+				double sq = 0.0;
+				const int blocks = 10;
+				for (int b = 0; b < blocks; ++b)
+				{
+					buf.clear();
+					engine.getNextAudioBlock({ &buf, 0, kBlock });
+					const auto& hp = engine.getHeadphoneMixBuffer();
+					for (int i = 0; i < kBlock; ++i)
+					{
+						const float hs = hp.getSample(0, i);
+						sq += hs * hs;
+					}
+				}
+				return (float) std::sqrt(sq / (blocks * kBlock));
+			};
+
+			expectGreaterThan(measureHpRms(0.0f), 0.1f);
+			expectLessThan(measureHpRms(1.0f), 0.001f);
 		}
 
 		beginTest("H1: stop() returns in under 1 ms with no audio device running");

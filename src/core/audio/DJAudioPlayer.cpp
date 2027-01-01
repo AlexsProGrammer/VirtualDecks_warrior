@@ -114,6 +114,8 @@ void DJAudioPlayer::prepareToPlay(int samplesPerBlockExpected, double sampleRate
 	transportSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
 	streamResampleSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
 	fxChain.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	preFaderBuffer.setSize(2, juce::jmax(512, samplesPerBlockExpected), false, true, true);
+	lastPreFaderSamples = 0;
 	resetDspForSampleRate(sampleRate);
 }
 
@@ -240,21 +242,30 @@ void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 	}
 
 	// 7) Headphone cue tap (PRE-fader, post-EQ/filter/FX).
-	if (cueTapEnabled.load(std::memory_order_acquire) && bufferToFill.buffer != nullptr)
+	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)
 	{
-		const int numSamples = bufferToFill.numSamples;
-		int start1, size1, start2, size2;
-		cueFifo.prepareToWrite(numSamples, start1, size1, start2, size2);
-		const int toCopy = size1 + size2;
-		for (int ch = 0; ch < juce::jmin(2, bufferToFill.buffer->getNumChannels()); ++ch)
+		const int copyLen = juce::jmin(bufferToFill.numSamples, preFaderBuffer.getNumSamples());
+		const int srcChCount = bufferToFill.buffer->getNumChannels();
+		for (int ch = 0; ch < 2; ++ch)
 		{
-			const float* src = bufferToFill.buffer->getReadPointer(ch, bufferToFill.startSample);
-			if (size1 > 0)
-				juce::FloatVectorOperations::copy(cueBuffer.getWritePointer(ch, start1), src, size1);
-			if (size2 > 0)
-				juce::FloatVectorOperations::copy(cueBuffer.getWritePointer(ch, start2), src + size1, size2);
+			if (srcChCount > 0)
+			{
+				const int srcCh = juce::jmin(ch, srcChCount - 1);
+				juce::FloatVectorOperations::copy(
+					preFaderBuffer.getWritePointer(ch),
+					bufferToFill.buffer->getReadPointer(srcCh, bufferToFill.startSample),
+					copyLen);
+			}
+			else
+			{
+				juce::FloatVectorOperations::clear(preFaderBuffer.getWritePointer(ch), copyLen);
+			}
 		}
-		cueFifo.finishedWrite(toCopy);
+		lastPreFaderSamples = copyLen;
+	}
+	else
+	{
+		lastPreFaderSamples = 0;
 	}
 
 	// 8) RMS meter (pre-mute so deck meter remains visible during CUE monitoring).
@@ -309,45 +320,9 @@ void DJAudioPlayer::drainCommands() noexcept
 	});
 }
 
-void DJAudioPlayer::enableCueTap(bool enable) noexcept
-{
-	if (! enable)
-	{
-		cueTapEnabled.store(false, std::memory_order_release);
-		cueFifo.reset();
-	}
-	else
-	{
-		cueTapEnabled.store(true, std::memory_order_release);
-	}
-}
-
 void DJAudioPlayer::setMasterMuted(bool mute) noexcept
 {
 	cueMuted.store(mute, std::memory_order_release);
-}
-
-int DJAudioPlayer::readCueTap(float* const* destChannels, int numChannels, int numSamples) noexcept
-{
-	int start1, size1, start2, size2;
-	cueFifo.prepareToRead(numSamples, start1, size1, start2, size2);
-	const int totalRead = size1 + size2;
-
-	for (int ch = 0; ch < numChannels; ++ch)
-	{
-		if (destChannels[ch] == nullptr)
-			continue;
-
-		const int srcCh = juce::jmin(ch, cueBuffer.getNumChannels() - 1);
-		if (size1 > 0)
-			juce::FloatVectorOperations::copy(destChannels[ch],
-			                                  cueBuffer.getReadPointer(srcCh, start1), size1);
-		if (size2 > 0)
-			juce::FloatVectorOperations::copy(destChannels[ch] + size1,
-			                                  cueBuffer.getReadPointer(srcCh, start2), size2);
-	}
-	cueFifo.finishedRead(totalRead);
-	return totalRead;
 }
 
 void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept

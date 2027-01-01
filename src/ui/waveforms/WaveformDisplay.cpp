@@ -132,6 +132,14 @@ void WaveformDisplay::setLoopRegion(double inRelative, double outRelative, bool 
 	}
 };
 
+void WaveformDisplay::setTransportCuePoint(double relativePos) {
+	const double clamped = (relativePos >= 0.0 && relativePos <= 1.0) ? relativePos : -1.0;
+	if (transportCueRel != clamped) {
+		transportCueRel = clamped;
+		repaint();
+	}
+}
+
 /**
  * Implementation of setBandData for WaveformDisplay.
  *
@@ -304,6 +312,17 @@ void WaveformDisplay::paint(juce::Graphics& g)
 		for (auto i = 0; i < cueTargets.size(); ++i) {
 			g.setColour(juce::Colour::fromHSL(static_cast<float>(cueTargets[i]->second), 1.0f, 0.5f, 1.0f));
 			g.drawRect(cueTargets[i]->first * getWidth(), 0, 1, getHeight());
+		}
+
+		// Draw dedicated transport CUE marker (amber line + top flag)
+		if (transportCueRel >= 0.0 && transportCueRel <= 1.0) {
+			const float cx = static_cast<float>(transportCueRel * getWidth());
+			const juce::Colour cueCol(0xffff9f1c);
+			g.setColour(cueCol);
+			g.drawLine(cx, 0.0f, cx, static_cast<float>(getHeight()), 2.0f);
+			juce::Path flag;
+			flag.addTriangle(cx - 4.0f, 0.0f, cx + 4.0f, 0.0f, cx, 7.0f);
+			g.fillPath(flag);
 		}
 
 		// Draw loop region highlight

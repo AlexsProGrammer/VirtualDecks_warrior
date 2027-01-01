@@ -133,6 +133,22 @@ void ZoomedWaveform::paint(juce::Graphics& g)
 		}
 	}
 
+	// ── Dedicated transport CUE marker ────────────────────────────────────────
+	if (transportCueRel >= 0.0 && transportCueRel <= 1.0)
+	{
+		const double cueSecs = transportCueRel * totalLen;
+		if (cueSecs >= left && cueSecs <= right)
+		{
+			const float cx = static_cast<float>(juce::jmap(cueSecs, left, right, 0.0, (double)W));
+			const juce::Colour cueCol(0xffff9f1c);
+			g.setColour(cueCol);
+			g.drawLine(cx, 0.0f, cx, static_cast<float>(H), 2.0f);
+			juce::Path flag;
+			flag.addTriangle(cx - 5.0f, 0.0f, cx + 5.0f, 0.0f, cx, 8.0f);
+			g.fillPath(flag);
+		}
+	}
+
 	// ── Loop region ───────────────────────────────────────────────────────────
 	if (loopInRel >= 0.0)
 	{

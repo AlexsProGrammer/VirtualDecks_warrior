@@ -7,6 +7,9 @@ static constexpr const char* kMasterGainAttr = "masterGain";
 static constexpr const char* kHeadphoneGainAttr = "headphoneGain";
 static constexpr const char* kCrossfaderCurveAttr = "crossfaderCurve";
 static constexpr const char* kStartAtFirstHotCueAttr = "startAtFirstHotCue";
+static constexpr const char* kCueMasterMixAttr = "cueMasterMix";
+static constexpr const char* kMuteMasterOnCuePreviewAttr = "muteMasterOnCuePreview";
+static constexpr const char* kUseOutputs34Attr = "useOutputs34ForHeadphones";
 
 juce::File AppSettings::getSettingsFile()
 {
@@ -282,5 +285,89 @@ void AppSettings::saveCrossfaderCurve(int curveIndex)
 		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
 
 	root->setAttribute(kCrossfaderCurveAttr, juce::jlimit(0, 2, curveIndex));
+	root->writeTo(f, juce::XmlElement::TextFormat{});
+}
+
+float AppSettings::loadCueMasterMix()
+{
+	const juce::File f = getSettingsFile();
+	if (!f.existsAsFile())
+		return 0.0f;
+
+	auto root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		return 0.0f;
+
+	return juce::jlimit(0.0f, 1.0f, static_cast<float>(root->getDoubleAttribute(kCueMasterMixAttr, 0.0)));
+}
+
+void AppSettings::saveCueMasterMix(float mix)
+{
+	const juce::File f = getSettingsFile();
+	f.getParentDirectory().createDirectory();
+
+	std::unique_ptr<juce::XmlElement> root;
+	if (f.existsAsFile())
+		root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
+
+	root->setAttribute(kCueMasterMixAttr, static_cast<double>(juce::jlimit(0.0f, 1.0f, mix)));
+	root->writeTo(f, juce::XmlElement::TextFormat{});
+}
+
+bool AppSettings::loadMuteMasterOnCuePreview()
+{
+	const juce::File f = getSettingsFile();
+	if (!f.existsAsFile())
+		return true;
+
+	auto root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		return true;
+
+	return root->getBoolAttribute(kMuteMasterOnCuePreviewAttr, true);
+}
+
+void AppSettings::saveMuteMasterOnCuePreview(bool mute)
+{
+	const juce::File f = getSettingsFile();
+	f.getParentDirectory().createDirectory();
+
+	std::unique_ptr<juce::XmlElement> root;
+	if (f.existsAsFile())
+		root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
+
+	root->setAttribute(kMuteMasterOnCuePreviewAttr, mute);
+	root->writeTo(f, juce::XmlElement::TextFormat{});
+}
+
+bool AppSettings::loadUseOutputs34ForHeadphones()
+{
+	const juce::File f = getSettingsFile();
+	if (!f.existsAsFile())
+		return false;
+
+	auto root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		return false;
+
+	return root->getBoolAttribute(kUseOutputs34Attr, false);
+}
+
+void AppSettings::saveUseOutputs34ForHeadphones(bool use)
+{
+	const juce::File f = getSettingsFile();
+	f.getParentDirectory().createDirectory();
+
+	std::unique_ptr<juce::XmlElement> root;
+	if (f.existsAsFile())
+		root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
+
+	root->setAttribute(kUseOutputs34Attr, use);
 	root->writeTo(f, juce::XmlElement::TextFormat{});
 }
