@@ -409,6 +409,78 @@ void DeckLibrarySidebar::libraryChanged()
 }
 
 //==============================================================================
+// Keyboard navigation helpers
+
+void DeckLibrarySidebar::moveSelection(int delta)
+{
+	const int n = getNumRows();
+	if (n <= 0)
+		return;
+
+	if (selectedTrackRow < 0)
+		selectedTrackRow = (delta >= 0) ? 0 : (n - 1);
+	else
+		selectedTrackRow = juce::jlimit(0, n - 1, selectedTrackRow + delta);
+
+	trackList.selectRow(selectedTrackRow);
+	trackList.scrollToEnsureRowIsOnscreen(selectedTrackRow);
+}
+
+void DeckLibrarySidebar::focusSearch()
+{
+	searchEditor.grabKeyboardFocus();
+	searchEditor.selectAll();
+}
+
+bool DeckLibrarySidebar::getSelectedTrack(track& out) const
+{
+	if (selectedFolder < 0 || selectedTrackRow < 0 || selectedTrackRow >= getNumRows())
+		return false;
+	out = trackForRow(selectedTrackRow);
+	return true;
+}
+
+bool DeckLibrarySidebar::loadSelectedTrack()
+{
+	track t;
+	if (! getSelectedTrack(t))
+		return false;
+	if (onLoad)
+		onLoad(t);
+	return true;
+}
+
+void DeckLibrarySidebar::removeSelectedTrackWithConfirm()
+{
+	if (selectedFolder < 0 || selectedTrackRow < 0 || selectedTrackRow >= getNumRows())
+		return;
+
+	const auto trk = trackForRow(selectedTrackRow);
+	const int folder = selectedFolder;
+	const int absIdx = absoluteTrackIndex(selectedTrackRow);
+	const auto name = trk.title.isNotEmpty() ? trk.title : juce::File(trk.fileURL.getLocalFile()).getFileName();
+
+	juce::Component::SafePointer<DeckLibrarySidebar> safe(this);
+	juce::AlertWindow::showOkCancelBox(
+		juce::AlertWindow::WarningIcon,
+		"Remove track",
+		"Remove \"" + name + "\" from the library folder?",
+		"Remove",
+		"Cancel",
+		this,
+		juce::ModalCallbackFunction::create([safe, folder, absIdx](int result) {
+			if (result == 1)
+			{
+				if (auto* self = safe.getComponent())
+				{
+					self->library.removeTrackAt(folder, absIdx);
+					self->selectedTrackRow = -1;
+				}
+			}
+		}));
+}
+
+//==============================================================================
 
 void DeckLibrarySidebar::rebuildFilter()
 {

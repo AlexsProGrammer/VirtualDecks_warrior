@@ -2,6 +2,27 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.12] - 2027-01-01
+
+Plan 06 – Keyboard shortcuts (`H32`).
+
+### Added
+- **`KeyboardController` (`src/core/control/KeyboardController.{h,cpp}`):** Non-GUI keyboard shortcut controller mapping the full dual-deck layout (avoiding Y/Z for German/English keyboards) into Plan 05 `Action`s and global UI shortcuts, with a `KeyboardListenerAdapter` for JUCE.
+  - Upper/lowercase normalization so Linux and Windows match identically while tracking Shift separately.
+  - Key-repeat suppression for press/hold actions (while allowing repeats for crossfader and browsing).
+  - Held-action tracking (`CUE`, `Nudge`) with release via `keyStateChanged` and automatic release on focus loss (`focusLost` + OS foreground check).
+  - Text-field guard (ignores keys when a `TextEditor` is focused except `Esc` and `Ctrl`/`Cmd` combinations) and modal-dialog guard (pauses deck shortcuts while dialogs are open).
+  - Conflict detection, swapping, and sparse XML override persistence to `~/.otodecks/KeyMappings.xml` (only changes from defaults are stored).
+- **`Nudge` action handling in `DeckController`:** Added momentary ±4% speed bend for `ActionId::Nudge`, restoring `tempoRatio` on release.
+- **Keyboard settings tab & overview (`src/ui/settings/KeyboardMappingsPanel.{h,cpp}`):** Added a "Keyboard" tab next to "MIDI" in `SettingsPanel` with click-to-rebind capture, conflict swap prompt, per-row and full reset, and a note about F10/F11/F12 desktop reservations. Added a `Ctrl+/` (`Cmd+/`) shortcuts overview dialog.
+- **Dynamic tooltips & README table:** Updated tooltips in `MainComponent` and `DeckGUI` to display current bindings (refreshed automatically when bindings change) and added the full shortcut table to `README.md`.
+- **Keyboard navigation helpers in `DeckLibrarySidebar`:** Added `moveSelection()`, `focusSearch()`, `getSelectedTrack()`, `loadSelectedTrack()`, and `removeSelectedTrackWithConfirm()`.
+- **Plan 06 unit tests:** Added tests in `tests/EngineTests.cpp` for key-to-action mapping, upper/lower case normalization, text-field and dialog guards, focus-loss release, key-repeat suppression, conflict detection/swap, and sparse XML override persistence.
+
+### Changed
+- **Single keyboard listener on `MainComponent`:** Removed `library.addKeyListener(this)` and the old `MainComponent::keyPressed` stub; registered `KeyboardListenerAdapter` once on `MainComponent`.
+- **Control focus handling:** Set `setWantsKeyboardFocus(false)` on mixer controls and all `DeckGUI` buttons/sliders so `Space` and arrow keys do not trigger the last-clicked control.
+
 ## [0.9.11] - 2027-01-01
 
 Plan 05 – Shared action layer (`H10`, `H26`).

@@ -14,6 +14,7 @@
 #include "core/data/AppSettings.h"
 #include "ui/settings/SettingsPanel.h"
 #include "core/control/ActionDispatcher.h"
+#include "core/control/KeyboardController.h"
 
 struct MidiFeedbackState
 {
@@ -34,7 +35,6 @@ struct MidiFeedbackState
 */
 class MainComponent : public juce::AudioAppComponent,
                       public juce::Slider::Listener,
-                      public juce::KeyListener,
                       public juce::Timer
 {
 public:
@@ -52,13 +52,8 @@ public:
 
 	//==============================================================================
 
-	/**
-		* Called when key is pressed.
-		*
-		* @param juce::KeyPress object
-		* @param Component that has added this MainComponent as its listener
-	*/
-	bool keyPressed(const juce::KeyPress& key, Component* originatingComponent);
+	/// Release any held keyboard actions (e.g. CUE preview, nudge) when focus is lost.
+	void focusLost(FocusChangeType cause) override;
 
 	/// Handle a decoded MIDI action from the MIDI mapper.
 	void onMidiAction(Midi::MidiActionTarget target, int value, bool isPress);
@@ -176,6 +171,19 @@ private:
 
 	/// Shared action dispatcher routing mouse, MIDI and keyboard actions (Plan 05).
 	Control::ActionDispatcher actionDispatcher{ &audioEngine, &deckGUI1.getController(), &deckGUI2.getController() };
+
+	/// Keyboard shortcut controller and JUCE listener adapter (Plan 06).
+	Control::KeyboardController keyboardController;
+	Control::KeyboardListenerAdapter keyboardListener{ keyboardController };
+
+	/// Handle a global keyboard shortcut (library toggle, browse, search, etc.).
+	void handleGlobalShortcut(Control::ShortcutId id);
+
+	/// Update tooltips across MainComponent and both decks from current key mappings.
+	void updateShortcutTooltips();
+
+	/// Return index of the currently open sidebar (0 or 1), or -1 if both are closed.
+	int getOpenSidebarIndex() const noexcept;
 
 	/// Horizontal fader subclass that passes right-click to the parent so the
 	/// context-menu handler in MainComponent::mouseDown can show a reset popup.

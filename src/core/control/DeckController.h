@@ -24,6 +24,7 @@ public:
     static constexpr double kEndOfTrackRelPos = 0.9995;
     static constexpr double kCueHitWindowSecs = 0.010;
     static constexpr double kDefaultJogScale  = 0.01;
+    static constexpr double kNudgeAmount      = 0.04; // ±4% temporary speed bend
 
     DeckController(int deckIndex, DJAudioPlayer* player, AudioEngine* audioEngine = nullptr);
 
@@ -122,6 +123,7 @@ private:
     void handleLoopClear();
     void handleAutoLoop(int beats);
     void handleBeatJump(int beats);
+    void handleNudge(double direction, bool pressed);
     void handleTempo(double value, bool isRelative);
     void handleEq(int band, double value);
     void handleFilter(double value);

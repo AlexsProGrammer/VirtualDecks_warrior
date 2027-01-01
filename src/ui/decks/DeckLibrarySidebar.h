@@ -69,6 +69,15 @@ public:
 
 	void libraryChanged() override;
 
+	//==============================================================================
+	// Keyboard navigation helpers
+
+	void moveSelection(int delta);
+	void focusSearch();
+	bool loadSelectedTrack();
+	bool getSelectedTrack(track& out) const;
+	void removeSelectedTrackWithConfirm();
+
 private:
 	//==============================================================================
 

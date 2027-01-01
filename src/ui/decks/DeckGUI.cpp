@@ -3006,4 +3006,56 @@ Control::DeckState DeckGUI::getDeckState() const
 	return deckController.getState();
 }
 
+void DeckGUI::updateShortcutTooltips(const Control::KeyboardController& kb)
+{
+	using S = Control::ShortcutId;
+	const bool d1 = (deckIndex == 0);
+
+	playButton.setTooltip(kb.formatTooltip(d1 ? S::Deck1_PlayPause : S::Deck2_PlayPause, "Play / Pause"));
+	cuePointBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_Cue : S::Deck2_Cue, "CUE - press to set/recall cue point; hold to preview from cue"));
+	fastSyncBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_Sync : S::Deck2_Sync, "Beat sync - left-click to engage, right-click to reset speed"));
+	cueButton.setTooltip(kb.formatTooltip(d1 ? S::Deck1_Headphones : S::Deck2_Headphones, "Headphone cue - monitor this deck through your cue output"));
+
+	loopInBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_LoopIn : S::Deck2_LoopIn, "Set loop-in point at current playhead position"));
+	loopOutBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_LoopOut : S::Deck2_LoopOut, "Set loop-out point at current playhead position"));
+	reloopBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_Reloop : S::Deck2_Reloop, "Re-enable or disable the active loop"));
+	loopHalveBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_LoopHalve : S::Deck2_LoopHalve, "Halve loop length"));
+	loopDoubleBtn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_LoopDouble : S::Deck2_LoopDouble, "Double loop length"));
+
+	jumpBackward4Btn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_BeatJumpBack : S::Deck2_BeatJumpBack, "Jump back 4 beats"));
+	jumpForward4Btn.setTooltip(kb.formatTooltip(d1 ? S::Deck1_BeatJumpForward : S::Deck2_BeatJumpForward, "Jump forward 4 beats"));
+	loadButton.setTooltip(kb.formatTooltip(S::Global_ToggleLibrary, "Open library to load a track"));
+
+	const S hotCueIds[6] = {
+		d1 ? S::Deck1_HotCue1 : S::Deck2_HotCue1,
+		d1 ? S::Deck1_HotCue2 : S::Deck2_HotCue2,
+		d1 ? S::Deck1_HotCue3 : S::Deck2_HotCue3,
+		d1 ? S::Deck1_HotCue4 : S::Deck2_HotCue4,
+		d1 ? S::Deck1_HotCue5 : S::Deck2_HotCue5,
+		d1 ? S::Deck1_HotCue6 : S::Deck2_HotCue6
+	};
+	for (int i = 0; i < 6; ++i)
+		if (cues[i] != nullptr)
+			cues[i]->setTooltip(kb.formatTooltip(hotCueIds[i], "Hot Cue " + juce::String(i + 1) + " (Shift+key to clear)"));
+}
+
+void DeckGUI::disableChildControlFocus()
+{
+	std::function<void(juce::Component&)> walk = [&](juce::Component& c)
+	{
+		for (int i = 0; i < c.getNumChildComponents(); ++i)
+		{
+			auto* child = c.getChildComponent(i);
+			if (child == nullptr) continue;
+			if (dynamic_cast<juce::Button*>(child) != nullptr
+			    || dynamic_cast<juce::Slider*>(child) != nullptr)
+			{
+				child->setWantsKeyboardFocus(false);
+			}
+			walk(*child);
+		}
+	};
+	walk(*this);
+}
+
 //==============================================================================

@@ -14,6 +14,7 @@
 #include "../../core/analysis/BeatSyncManager.h"
 #include "../../core/control/ActionDispatcher.h"
 #include "../../core/control/DeckController.h"
+#include "../../core/control/KeyboardController.h"
 #include "../../core/effects/FxIds.h"
 #include "DeckQueue.h"
 #include "../../utilities/IconTabButton.h"
@@ -115,6 +116,12 @@ public:
 
 	/// Update the visual state of the CUE button (lit = active, unlit = inactive).
 	void setCueActive(bool active) noexcept;
+
+	/// Update button tooltips with the currently mapped keyboard shortcuts.
+	void updateShortcutTooltips(const Control::KeyboardController& kb);
+
+	/// Prevent child buttons and sliders from stealing Space/arrow keyboard focus.
+	void disableChildControlFocus();
 
 	/// Set a filter knob's value from external code (e.g., MainComponent mirroring).
 	/// Suppresses onFilterValueChanged callback to prevent recursion.

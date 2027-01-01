@@ -2,6 +2,7 @@
 #include "TestHelpers.h"
 #include "core/audio/AudioEngine.h"
 #include "core/control/ActionDispatcher.h"
+#include "core/control/KeyboardController.h"
 #include "core/control/DeckController.h"
 
 using namespace TestHelpers;
@@ -450,6 +451,98 @@ public:
 			const double expected1 = 1.0 - (expected0 - 1.0);
 			expectWithinAbsoluteError(deck0.getEqValue(0), expected0, 1e-6);
 			expectWithinAbsoluteError(deck1.getEqValue(0), expected1, 1e-6);
+		}
+
+		// ── Plan 06: Keyboard shortcuts (H32) ─────────────────────────────────
+
+		beginTest("H32: key to action mapping and upper/lower case normalization");
+		{
+			Control::KeyboardController kb;
+			int playCount = 0;
+			int cuePressCount = 0;
+			int cueReleaseCount = 0;
+			kb.onAction = [&](const Control::Action& a) {
+				if (a.id == Control::ActionId::PlayPause && a.deck == 0 && a.pressed) ++playCount;
+				if (a.id == Control::ActionId::Cue && a.deck == 0 && a.pressed) ++cuePressCount;
+				if (a.id == Control::ActionId::Cue && a.deck == 0 && ! a.pressed) ++cueReleaseCount;
+			};
+
+			// Lowercase 'a' and uppercase 'A' map identically (Linux vs Windows).
+			expect(kb.handleKeyDown({ 'a', false, false, false }));
+			expect(playCount == 1);
+			kb.handleKeyUp('a');
+			expect(kb.handleKeyDown({ 'A', false, false, false }));
+			expect(playCount == 2);
+			kb.handleKeyUp('A');
+
+			// Hold action (CUE on 'S'): press & release via releaseAllHeld (focus loss).
+			expect(kb.handleKeyDown({ 's', false, false, false }));
+			expect(cuePressCount == 1);
+			expect(kb.hasHeldActions());
+			kb.releaseAllHeld();
+			expect(cueReleaseCount == 1);
+			expect(! kb.hasHeldActions());
+
+			// Typing in a text field ignores deck keys but allows Esc and Ctrl combos.
+			expect(! kb.handleKeyDown({ 'a', false, false, false }, true, false));
+			expect(playCount == 2);
+			expect(kb.handleKeyDown({ Control::KeyboardController::kKeyEscape, false, false, false }, true, false));
+			expect(kb.handleKeyDown({ 'f', true, false, false }, true, false));
+
+			// Modal dialogs pause deck shortcuts.
+			expect(! kb.handleKeyDown({ 'a', false, false, false }, false, true));
+			expect(playCount == 2);
+		}
+
+		beginTest("H32: key repeat suppression for press/hold vs repeat allowed for browse/crossfader");
+		{
+			Control::KeyboardController kb;
+			int playCount = 0;
+			int xfadeCount = 0;
+			kb.onAction = [&](const Control::Action& a) {
+				if (a.id == Control::ActionId::PlayPause && a.pressed) ++playCount;
+			};
+			kb.onGlobalShortcut = [&](Control::ShortcutId id) {
+				if (id == Control::ShortcutId::Global_CrossfaderLeft) ++xfadeCount;
+			};
+
+			// Holding 'A' triggers PlayPause only once across repeated key-down events.
+			expect(kb.handleKeyDown({ 'A', false, false, false }));
+			expect(kb.handleKeyDown({ 'A', false, false, false }));
+			expect(kb.handleKeyDown({ 'A', false, false, false }));
+			expect(playCount == 1);
+
+			// Crossfader left allows repeat.
+			expect(kb.handleKeyDown({ Control::KeyboardController::kKeyLeft, false, false, false }));
+			expect(kb.handleKeyDown({ Control::KeyboardController::kKeyLeft, false, false, false }));
+			expect(xfadeCount == 2);
+		}
+
+		beginTest("H32: conflict detection, swap, and sparse XML override persistence");
+		{
+			Control::KeyboardController kb;
+			const auto conflict = kb.findConflict({ 'A', false, false, false }, Control::ShortcutId::Deck2_PlayPause);
+			expect(conflict == Control::ShortcutId::Deck1_PlayPause);
+
+			kb.swapBindings(Control::ShortcutId::Deck1_PlayPause, Control::ShortcutId::Deck2_PlayPause);
+			expect(kb.getDisplayKey(Control::ShortcutId::Deck1_PlayPause) == "J");
+			expect(kb.getDisplayKey(Control::ShortcutId::Deck2_PlayPause) == "A");
+
+			// Sparse XML stores only the 2 changed entries and preserves defaults for everything else.
+			auto xml = kb.createOverridesXml();
+			expect(xml != nullptr);
+			expect(xml->getNumChildElements() == 2);
+
+			// Loading an XML with unknown/old IDs keeps valid overrides and defaults.
+			auto* bogus = xml->createNewChildElement("Override");
+			bogus->setAttribute("id", "non_existent_legacy_key");
+			bogus->setAttribute("key", "Z");
+
+			Control::KeyboardController loaded;
+			loaded.applyOverridesXml(xml.get());
+			expect(loaded.getDisplayKey(Control::ShortcutId::Deck1_PlayPause) == "J");
+			expect(loaded.getDisplayKey(Control::ShortcutId::Deck2_PlayPause) == "A");
+			expect(loaded.getDisplayKey(Control::ShortcutId::Deck1_Cue) == "S");
 		}
 	}
 };

@@ -7,6 +7,7 @@
 SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
                              juce::AudioDeviceManager& headphoneManager,
                              Midi::MidiMapper&         midiMapper,
+                             Control::KeyboardController& keyboardController,
                              std::function<void()>     onClose,
                              std::function<void(float)> masterGainSetter,
                              std::function<void(float)> headphoneGainSetter,
@@ -30,15 +31,18 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	  headphoneManager(headphoneManager),
 	  masterSelector   (masterManager,    0, 0, 2, 4, false, false, true, false),
 	  headphoneSelector(headphoneManager, 0, 0, 2, 2, false, false, true, false),
-	  midiPanel(midiMapper)
+	  midiPanel(midiMapper),
+	  keyboardPanel(keyboardController)
 {
 	addAndMakeVisible(generalTabBtn);
 	addAndMakeVisible(audioTabBtn);
 	addAndMakeVisible(midiTabBtn);
+	addAndMakeVisible(keyboardTabBtn);
 	addAndMakeVisible(closeButton);
 	addAndMakeVisible(generalPanel);
 	addAndMakeVisible(audioPanel);
 	addAndMakeVisible(midiPanel);
+	addAndMakeVisible(keyboardPanel);
 
 	generalPanel.addAndMakeVisible(generalHeaderLabel);
 	generalPanel.addAndMakeVisible(startAtFirstHotCueToggle);
@@ -188,6 +192,7 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	generalTabBtn.onClick = [this] { showTab(0); };
 	audioTabBtn.onClick = [this] { showTab(1); };
 	midiTabBtn.onClick = [this] { showTab(2); };
+	keyboardTabBtn.onClick = [this] { showTab(3); };
 
 	showTab(1);
 }
@@ -224,6 +229,7 @@ void SettingsPanel::showTab(int tabIndex)
 	generalPanel.setVisible(tabIndex == 0);
 	audioPanel.setVisible(tabIndex == 1);
 	midiPanel.setVisible(tabIndex == 2);
+	keyboardPanel.setVisible(tabIndex == 3);
 
 	if (tabIndex == 0)
 		generalPanel.toFront(false);
@@ -231,6 +237,8 @@ void SettingsPanel::showTab(int tabIndex)
 		audioPanel.toFront(false);
 	else if (tabIndex == 2)
 		midiPanel.toFront(false);
+	else if (tabIndex == 3)
+		keyboardPanel.toFront(false);
 
 	resized();
 
@@ -240,6 +248,8 @@ void SettingsPanel::showTab(int tabIndex)
 		(tabIndex == 1) ? UI::deck1Accent.withAlpha(0.8f) : UI::bgCard);
 	midiTabBtn.setColour(juce::TextButton::buttonColourId,
 		(tabIndex == 2) ? UI::deck1Accent.withAlpha(0.8f) : UI::bgCard);
+	keyboardTabBtn.setColour(juce::TextButton::buttonColourId,
+		(tabIndex == 3) ? UI::deck1Accent.withAlpha(0.8f) : UI::bgCard);
 }
 
 void SettingsPanel::resized()
@@ -254,16 +264,19 @@ void SettingsPanel::resized()
 	auto spacer = tabsArea.removeFromRight(tabGap);
 	closeButton.setBounds(closeArea);
 
-	const int tabW = (tabsArea.getWidth() - 2 * tabGap) / 3;
+	const int tabW = (tabsArea.getWidth() - 3 * tabGap) / 4;
 	generalTabBtn.setBounds(tabsArea.removeFromLeft(tabW));
 	tabsArea.removeFromLeft(tabGap);
 	audioTabBtn.setBounds(tabsArea.removeFromLeft(tabW));
 	tabsArea.removeFromLeft(tabGap);
-	midiTabBtn.setBounds(tabsArea);
+	midiTabBtn.setBounds(tabsArea.removeFromLeft(tabW));
+	tabsArea.removeFromLeft(tabGap);
+	keyboardTabBtn.setBounds(tabsArea);
 
 	generalPanel.setBounds(area);
 	audioPanel.setBounds(area);
 	midiPanel.setBounds(area);
+	keyboardPanel.setBounds(area);
 
 	if (generalPanel.isVisible()) {
 		auto generalArea = generalPanel.getLocalBounds().reduced(16);
@@ -316,5 +329,9 @@ void SettingsPanel::resized()
 
 	if (midiPanel.isVisible()) {
 		midiPanel.setBounds(area);
+	}
+
+	if (keyboardPanel.isVisible()) {
+		keyboardPanel.setBounds(area);
 	}
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "MidiMappingsPanel.h"
+#include "KeyboardMappingsPanel.h"
 
 /**
  * Slide-in settings panel that hosts device selectors for the master output
@@ -26,6 +27,7 @@ public:
 	SettingsPanel(juce::AudioDeviceManager& masterManager,
 	              juce::AudioDeviceManager& headphoneManager,
 	              Midi::MidiMapper&         midiMapper,
+	              Control::KeyboardController& keyboardController,
 	              std::function<void()>     onClose,
 	              std::function<void(float)> masterGainSetter,
 	              std::function<void(float)> headphoneGainSetter,
@@ -47,12 +49,13 @@ public:
 	/// Reflect a headphone gain change made from the main mixer column.
 	void setHeadphoneGainDisplay(float gain);
 
+	/// Open the requested tab (0 = General, 1 = Audio, 2 = MIDI, 3 = Keyboard).
+	void showTab(int tabIndex);
+
 	void paint(juce::Graphics& g) override;
 	void resized() override;
 
 private:
-	void showTab(int tabIndex);
-
 	int currentTab = 1;
 
 	std::function<void()> closeCallback;
@@ -70,10 +73,12 @@ private:
 	juce::TextButton generalTabBtn{ "General" };
 	juce::TextButton audioTabBtn{ "Audio" };
 	juce::TextButton midiTabBtn{ "MIDI" };
+	juce::TextButton keyboardTabBtn{ "Keyboard" };
 
 	juce::Component generalPanel;
 	juce::Component audioPanel;
 	MidiMappingsPanel midiPanel;
+	KeyboardMappingsPanel keyboardPanel;
 
 	juce::Label generalHeaderLabel{ "generalHeaderLabel", "General settings" };
 	juce::Label masterLabel;

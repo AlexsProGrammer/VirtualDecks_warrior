@@ -301,6 +301,38 @@ Relase Build: Read `Build.md`
 
 ---
 
+## Keyboard Shortcuts
+
+Every shortcut can be customized under **Settings → Keyboard** (overrides are saved to `~/.otodecks/KeyMappings.xml`). Press `Ctrl+/` (`Cmd+/` on macOS) in the app to open the live shortcut overview.
+
+| Action | Deck 1 | Deck 2 |
+|---|---|---|
+| Play / pause | `A` | `J` |
+| CUE (hold to preview) | `S` | `K` |
+| Sync | `D` | `L` |
+| Headphones | `F` | `H` |
+| Hot cues 1–6 (set if empty, otherwise jump) | `F1`–`F6` | `F7`–`F12` |
+| Clear hot cue | `Shift` + F-key | `Shift` + F-key |
+| Loop in / out / reloop / ×½ / ×2 | `1` `2` `3` `4` `5` | `6` `7` `8` `9` `0` |
+| Beat jump back / forward (4 beats) | `Q` / `W` | `U` / `I` |
+| Nudge slower / faster (while held) | `E` / `R` | `O` / `P` |
+| Load selected track | `Ctrl`+`1` | `Ctrl`+`2` |
+
+| Global action | Key |
+|---|---|
+| Open or close library | `Space` |
+| Browse tracks | `↑` `↓` |
+| Search | `Ctrl`+`F` |
+| Crossfader left / right | `←` `→` |
+| Remove selected track (asks first) | `Delete` |
+| Close panel or dialog | `Esc` |
+| Settings | `Ctrl`+`,` |
+| Show all shortcuts | `Ctrl`+`/` |
+
+`Ctrl` means `Cmd` on macOS.
+
+---
+
 ## Acknowledgments
 
 - [JUCE Framework](https://juce.com) - audio engine, UI toolkit, and build infrastructure

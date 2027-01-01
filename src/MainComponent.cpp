@@ -198,6 +198,7 @@ MainComponent::MainComponent()
 		deviceManager,
 		cueDeviceManager,
 		midiMapper,
+		keyboardController,
 		[this]() { closeSettings(); updateHeadphoneDeviceStatus(); },
 		[this](float gain) { audioEngine.setMasterOutputGain(gain); },
 		[this](float gain) {
@@ -390,13 +391,51 @@ MainComponent::MainComponent()
 	filter1Slider.addMouseListener(this, false);
 	filter2Slider.addMouseListener(this, false);
 
-	// Tooltips for the central mixer column.
-	crossFader.setTooltip("Crossfader - left = Deck 1 only, centre = equal mix, right = Deck 2 only (right-click to reset)");
+	// Tooltips for the central mixer column (updated dynamically with shortcuts below).
 	vol1Slider.setTooltip("Deck 1 volume (right-click to reset to full)");
 	vol2Slider.setTooltip("Deck 2 volume (right-click to reset to full)");
 	filter1Slider.setTooltip("Deck 1 filter sweep - turn left for low-pass, right for high-pass (right-click to reset)");
 	filter2Slider.setTooltip("Deck 2 filter sweep - turn left for low-pass, right for high-pass (right-click to reset)");
-	settingsButton.setTooltip("Audio settings - configure master and headphone output devices");
+
+	// Prevent buttons and sliders from stealing Space / arrow key focus.
+	crossFader.setWantsKeyboardFocus(false);
+	vol1Slider.setWantsKeyboardFocus(false);
+	vol2Slider.setWantsKeyboardFocus(false);
+	filter1Slider.setWantsKeyboardFocus(false);
+	filter2Slider.setWantsKeyboardFocus(false);
+	cueMixSlider.setWantsKeyboardFocus(false);
+	hpVolSlider.setWantsKeyboardFocus(false);
+	settingsButton.setWantsKeyboardFocus(false);
+	deckGUI1.disableChildControlFocus();
+	deckGUI2.disableChildControlFocus();
+
+	// Load saved keyboard shortcut overrides and wire handlers (Plan 06).
+	keyboardController.loadFromFile();
+	keyboardController.onAction = [this](const Control::Action& a) {
+		if (a.id == Control::ActionId::LoadSelected)
+		{
+			const int openIdx = getOpenSidebarIndex();
+			auto* sb = (openIdx == 1) ? sidebar2.get() : sidebar1.get();
+			if (sb != nullptr)
+			{
+				track t;
+				if (sb->getSelectedTrack(t))
+				{
+					if (a.deck == 0) { deckGUI1.loadTrack(t); closeSidebar(0); }
+					else if (a.deck == 1) { deckGUI2.loadTrack(t); closeSidebar(1); }
+				}
+			}
+			return;
+		}
+		actionDispatcher.perform(a);
+	};
+	keyboardController.onGlobalShortcut = [this](Control::ShortcutId id) {
+		handleGlobalShortcut(id);
+	};
+	keyboardController.onBindingsChanged = [this]() {
+		updateShortcutTooltips();
+	};
+	updateShortcutTooltips();
 
 	startTimer(33); // ~30 fps repaint for volume meters
 
@@ -406,8 +445,7 @@ MainComponent::MainComponent()
 
 	crossFader.setLookAndFeel(&customLookAndFeel);
 	library.setLookAndFeel(&customLookAndFeel);
-	library.addKeyListener(this);
-	addKeyListener(this);
+	addKeyListener(&keyboardListener);
 	setWantsKeyboardFocus(true);
 }
 
@@ -418,6 +456,8 @@ MainComponent::MainComponent()
  */
 MainComponent::~MainComponent()
 {
+	removeKeyListener(&keyboardListener);
+	keyboardController.releaseAllHeld();
 	stopTimer();
 	cueDeviceManager.removeAudioCallback(&cueCallback);
 	midiMapper.closeDevice();
@@ -821,6 +861,10 @@ void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool 
 
 void MainComponent::timerCallback()
 {
+	// Release any held keyboard actions (CUE preview, nudge) if the app lost OS focus.
+	if (! juce::Process::isForegroundProcess() && keyboardController.hasHeldActions())
+		keyboardController.releaseAllHeld();
+
 	const auto activeOutputId = midiMapper.getActiveOutputDeviceIdentifier();
 	bool forceSendAll = false;
 	if (activeOutputId.isEmpty()) {
@@ -1012,17 +1056,110 @@ void MainComponent::sliderValueChanged(juce::Slider* slider) {
 
 //==============================================================================
 
-/**
- * Implementation of keyPressed method for MainComponent
- *
- * Checks if the key pressed is the 'd' key.
- * If so calls on the library to delete an item.
- *
- */
-bool MainComponent::keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) {
-	juce::ignoreUnused(key, originatingComponent);
-	return false;
-};
+void MainComponent::focusLost(FocusChangeType)
+{
+	keyboardController.releaseAllHeld();
+}
+
+int MainComponent::getOpenSidebarIndex() const noexcept
+{
+	if (sidebar1 != nullptr && sidebar1->isVisible()) return 0;
+	if (sidebar2 != nullptr && sidebar2->isVisible()) return 1;
+	return -1;
+}
+
+void MainComponent::updateShortcutTooltips()
+{
+	using S = Control::ShortcutId;
+	crossFader.setTooltip(
+		"Crossfader - left = Deck 1 only, centre = equal mix, right = Deck 2 only (right-click to reset) ("
+		+ keyboardController.getDisplayKey(S::Global_CrossfaderLeft) + " / "
+		+ keyboardController.getDisplayKey(S::Global_CrossfaderRight) + ")");
+	settingsButton.setTooltip(
+		keyboardController.formatTooltip(S::Global_OpenSettings, "Audio & app settings"));
+	deckGUI1.updateShortcutTooltips(keyboardController);
+	deckGUI2.updateShortcutTooltips(keyboardController);
+}
+
+void MainComponent::handleGlobalShortcut(Control::ShortcutId id)
+{
+	using S = Control::ShortcutId;
+	switch (id)
+	{
+		case S::Global_ToggleLibrary:
+		{
+			const int openIdx = getOpenSidebarIndex();
+			if (openIdx >= 0) closeSidebar(openIdx);
+			else openSidebar(0);
+			break;
+		}
+		case S::Global_BrowseUp:
+		case S::Global_BrowseDown:
+		{
+			int openIdx = getOpenSidebarIndex();
+			if (openIdx < 0) { openSidebar(0); openIdx = 0; }
+			auto* sb = (openIdx == 1) ? sidebar2.get() : sidebar1.get();
+			if (sb != nullptr)
+				sb->moveSelection(id == S::Global_BrowseUp ? -1 : 1);
+			break;
+		}
+		case S::Global_Search:
+		{
+			int openIdx = getOpenSidebarIndex();
+			if (openIdx < 0) { openSidebar(0); openIdx = 0; }
+			auto* sb = (openIdx == 1) ? sidebar2.get() : sidebar1.get();
+			if (sb != nullptr)
+				sb->focusSearch();
+			break;
+		}
+		case S::Global_CrossfaderLeft:
+		case S::Global_CrossfaderRight:
+		{
+			const double step = (id == S::Global_CrossfaderLeft)
+				? -Control::KeyboardController::kCrossfaderStep
+				:  Control::KeyboardController::kCrossfaderStep;
+			const double next = juce::jlimit(-1.0, 1.0, actionDispatcher.getCrossfader() + step);
+			Control::Action a;
+			a.id    = Control::ActionId::Crossfader;
+			a.value = Control::crossfaderToNormalized(next);
+			actionDispatcher.perform(a);
+			break;
+		}
+		case S::Global_RemoveTrack:
+		{
+			const int openIdx = getOpenSidebarIndex();
+			auto* sb = (openIdx == 1) ? sidebar2.get() : (openIdx == 0 ? sidebar1.get() : nullptr);
+			if (sb != nullptr)
+				sb->removeSelectedTrackWithConfirm();
+			break;
+		}
+		case S::Global_ClosePanel:
+		{
+			if (settingsPanel != nullptr && settingsPanel->isVisible())
+				closeSettings();
+			else
+			{
+				const int openIdx = getOpenSidebarIndex();
+				if (openIdx >= 0) closeSidebar(openIdx);
+			}
+			grabKeyboardFocus();
+			break;
+		}
+		case S::Global_OpenSettings:
+		{
+			if (settingsPanel != nullptr && settingsPanel->isVisible())
+				closeSettings();
+			else
+				openSettings();
+			break;
+		}
+		case S::Global_ShowShortcuts:
+			KeyboardMappingsPanel::showShortcutsOverview(keyboardController, this);
+			break;
+		default:
+			break;
+	}
+}
 
 //==============================================================================
 

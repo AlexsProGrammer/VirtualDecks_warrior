@@ -146,6 +146,9 @@ void DeckController::perform(const Action& action)
             if (action.pressed)
                 handleBeatJump(action.index);
             break;
+        case ActionId::Nudge:
+            handleNudge(action.value, action.pressed);
+            break;
         case ActionId::Jog:
             handleJog(action.value);
             break;
@@ -469,6 +472,23 @@ void DeckController::handleTrim(double value)
     trimDb = normalizedToTrimDb(value);
     if (player != nullptr)
         player->setTrimDb(trimDb);
+}
+
+void DeckController::handleNudge(double direction, bool pressed)
+{
+    if (player == nullptr)
+        return;
+
+    if (pressed)
+    {
+        const double dir = juce::jlimit(-1.0, 1.0, direction);
+        const double nudged = juce::jmax(0.5, tempoRatio * (1.0 + dir * kNudgeAmount));
+        player->setSpeed(nudged);
+    }
+    else
+    {
+        player->setSpeed(tempoRatio);
+    }
 }
 
 void DeckController::onLoadingStateChanged(DJAudioPlayer::LoadingState newState)
