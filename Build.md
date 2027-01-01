@@ -23,7 +23,7 @@ This document provides complete instructions for building VirtualDecks (`juceDjA
 
 ## Prerequisites
 
-> **Note:** JUCE and TagLib are downloaded automatically during the CMake configuration phase via `FetchContent` (or loaded from local offline overrides in `lib/JUCE` and `lib/taglib`). You do **not** need to manually download them. Pass `-DVD_BUILD_TESTS=ON` to build the automated test suite (`ctest --test-dir build --output-on-failure`).
+> **Note:** JUCE and TagLib are downloaded automatically during the CMake configuration phase via `FetchContent` (or loaded from local offline overrides in `lib/JUCE` and `lib/taglib`). To pre-populate JUCE as a Git submodule instead, run `git submodule update --init`. Pass `-DVD_BUILD_TESTS=ON` to build the automated test suite (`ctest --test-dir build --output-on-failure`).
 
 ### Windows
 
@@ -426,5 +426,5 @@ rm -rf /tmp/virtualdecks-rpm-stage
 | FetchContent fails to download JUCE | Ensure Git is installed and accessible in your command prompt/terminal. |
 | Missing libraries on Linux | Run `ldd build/juceDjApp_artefacts/juceDjApp` and install missing `-dev` packages. |
 | JACK not found (Linux) | Install `libjack-jackd2-dev` (Ubuntu/Debian) or `pipewire-jack-audio-connection-kit-devel` (Fedora) to enable PipeWire/JACK headphone sink enumeration. |
-| Offline builds | Place source trees in `lib/JUCE` and `lib/taglib` to bypass `FetchContent` downloads. |
+| Offline builds | Run `git submodule update --init` to fetch JUCE into `lib/JUCE`, and place TagLib in `lib/taglib` to bypass `FetchContent` downloads. |
 | fpm not found on Linux | Run `gem install --user-install fpm` and ensure your `~/.local/share/gem/ruby/.../bin` is in `PATH`. |

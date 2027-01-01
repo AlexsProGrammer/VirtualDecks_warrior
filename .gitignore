@@ -10,7 +10,6 @@ build_windows
 build_linux
 .cache
 
-lib/JUCE/
 lib/taglib/
 lib/xwax/
 
