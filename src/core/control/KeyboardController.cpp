@@ -1,4 +1,5 @@
 #include "KeyboardController.h"
+#include "../data/SafeFileWriter.h"
 
 namespace Control
 {
@@ -513,9 +514,8 @@ void KeyboardController::applyOverridesXml(const juce::XmlElement* xml)
 
 bool KeyboardController::saveToFile(const juce::File& file) const
 {
-    file.getParentDirectory().createDirectory();
     auto xml = createOverridesXml();
-    return xml->writeTo(file);
+    return SafeFileWriter::writeFileSafely(file, xml->toString(juce::XmlElement::TextFormat{}));
 }
 
 bool KeyboardController::loadFromFile(const juce::File& file)

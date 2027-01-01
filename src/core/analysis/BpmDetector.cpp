@@ -488,7 +488,11 @@ namespace
 
 double BpmDetector::readBpmFromMetadata(const juce::String& filePath)
 {
+#if JUCE_WINDOWS
+	TagLib::FileRef fileRef(filePath.toWideCharPointer());
+#else
 	TagLib::FileRef fileRef(filePath.toRawUTF8());
+#endif
 	if (fileRef.isNull() || fileRef.tag() == nullptr)
 		return 0.0;
 

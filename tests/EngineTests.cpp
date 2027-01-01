@@ -10,6 +10,8 @@
 #include "core/midi/MidiMapper.h"
 #include "core/data/MidiMappings.h"
 #include "core/data/TrackDataCache.h"
+#include "core/data/SafeFileWriter.h"
+#include "core/data/FileHasher.h"
 
 using namespace TestHelpers;
 
@@ -998,6 +1000,97 @@ public:
 			renderBlocks(p1, 2, kBlock);
 			sync.tickSync();
 			expect(sync.isMaster(1));
+		}
+
+		// =====================================================================
+		// Plan 10 – Data and stability
+		// =====================================================================
+		beginTest("M30: TrackDataCache::isValidHash validates hex and a2- prefix");
+		{
+			expect(TrackDataCache::isValidHash("a"));
+			expect(TrackDataCache::isValidHash("0123456789abcdef"));
+			expect(TrackDataCache::isValidHash("a2-0123456789abcdef"));
+			expect(TrackDataCache::isValidHash("a2-DEADBEEF"));
+			expect(!TrackDataCache::isValidHash(""));
+			expect(!TrackDataCache::isValidHash("a2-"));
+			expect(!TrackDataCache::isValidHash("0123456789abcdef0")); // 17 chars
+			expect(!TrackDataCache::isValidHash("../etc/passwd"));
+			expect(!TrackDataCache::isValidHash("a2:deadbeef")); // colon forbidden on Windows
+			expect(!TrackDataCache::isValidHash("not-hex"));
+		}
+
+		beginTest("Plan 10: SafeFileWriter writes atomically, keeps backup, supports Unicode");
+		{
+			const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+			                         .getChildFile("vd_safe_write_test");
+			tempDir.deleteRecursively();
+			tempDir.createDirectory();
+
+			const auto target = tempDir.getChildFile(
+				juce::String::fromUTF8("t\xc3\xa4st_\xc3\xa9_\xe6\x97\xa5\xe6\x9c\xac.json"));
+			expect(SafeFileWriter::writeFileSafely(target, juce::String("{\"v\":1}")));
+			expect(target.loadFileAsString() == "{\"v\":1}");
+
+			expect(SafeFileWriter::writeFileSafely(target, juce::String("{\"v\":2}")));
+			expect(target.loadFileAsString() == "{\"v\":2}");
+			const auto bak = target.getSiblingFile(target.getFileName() + ".bak");
+			expect(bak.existsAsFile());
+			expect(bak.loadFileAsString() == "{\"v\":1}");
+
+			tempDir.deleteRecursively();
+		}
+
+		beginTest("M13: FileHasher ignores ID3v2 and ID3v1 tag changes");
+		{
+			const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+			                         .getChildFile("vd_hasher_test");
+			tempDir.deleteRecursively();
+			tempDir.createDirectory();
+
+			auto writeMp3WithTags = [](const juce::File& f, const char* titleByte, bool withId3v1)
+			{
+				juce::MemoryBlock audio(4096, true);
+				auto* audioBytes = static_cast<uint8_t*>(audio.getData());
+				for (size_t i = 0; i < audio.getSize(); ++i)
+					audioBytes[i] = static_cast<uint8_t>((i * 37 + 13) & 0xff);
+
+				juce::MemoryBlock id3v2;
+				const uint8_t hdr[10] = { 'I', 'D', '3', 3, 0, 0, 0, 0, 0, 16 };
+				id3v2.append(hdr, 10);
+				uint8_t payload[16] = {};
+				payload[0] = static_cast<uint8_t>(*titleByte);
+				id3v2.append(payload, 16);
+
+				f.deleteFile();
+				juce::FileOutputStream out(f);
+				out.write(id3v2.getData(), id3v2.getSize());
+				out.write(audio.getData(), audio.getSize());
+				if (withId3v1)
+				{
+					uint8_t v1[128] = {};
+					v1[0] = 'T'; v1[1] = 'A'; v1[2] = 'G';
+					v1[3] = static_cast<uint8_t>(*titleByte);
+					out.write(v1, 128);
+				}
+				out.flush();
+			};
+
+			const auto mp3A = tempDir.getChildFile("trackA.mp3");
+			const auto mp3B = tempDir.getChildFile("trackB.mp3");
+			writeMp3WithTags(mp3A, "A", false);
+			writeMp3WithTags(mp3B, "B", true);
+
+			const juce::String hashA = FileHasher::computeHash(mp3A);
+			const juce::String hashB = FileHasher::computeHash(mp3B);
+			expect(hashA.startsWith("a2-"));
+			expect(hashA == hashB);
+			expect(TrackDataCache::isValidHash(hashA));
+
+			const juce::String legacyA = FileHasher::computeLegacyHash(mp3A);
+			const juce::String legacyB = FileHasher::computeLegacyHash(mp3B);
+			expect(legacyA != legacyB);
+
+			tempDir.deleteRecursively();
 		}
 	}
 };

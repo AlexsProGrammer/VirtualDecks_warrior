@@ -1,6 +1,7 @@
 
 #include "../../utilities/UIConstants.h"
 #include "Library.h"
+#include "SafeFileWriter.h"
 
 //==============================================================================
 
@@ -27,10 +28,16 @@ Library::Library(juce::AudioFormatManager &_formatManager)
   }
   auto loadFoldersFromTree = [this](const juce::ValueTree& tree) {
     for (auto i = 0; i < tree.getNumChildren(); ++i) {
+      auto folderNode = tree.getChild(i);
       std::pair<juce::String, std::vector<track>> folder;
-      folder.first = tree.getChild(i).getProperty("name");
-      for (auto j = 0; j < tree.getChild(i).getNumChildren(); ++j) {
-        auto song = tree.getChild(i).getChild(j);
+      folder.first = folderNode.getProperty("name");
+      juce::String fid = folderNode.hasProperty("id")
+          ? folderNode.getProperty("id").toString()
+          : juce::String();
+      if (fid.isEmpty())
+        fid = generateFolderId();
+      for (auto j = 0; j < folderNode.getNumChildren(); ++j) {
+        auto song = folderNode.getChild(j);
         track refSong{song.getProperty("title"), song.getProperty("length"),
                       juce::URL(song.getProperty("url").toString()),
                       song.getProperty("identity")};
@@ -44,6 +51,7 @@ Library::Library(juce::AudioFormatManager &_formatManager)
         folder.second.push_back(refSong);
       }
       trackFolders.push_back(folder);
+      folderIds.push_back(fid);
     }
   };
 
@@ -62,6 +70,7 @@ Library::Library(juce::AudioFormatManager &_formatManager)
     std::pair<juce::String, std::vector<track>> folder;
     folder.first = "Main";
     trackFolders.push_back(folder);
+    folderIds.push_back(generateFolderId());
   } else {
     DBG("FILE EXIST");
     juce::ValueTree newValueTree;
@@ -96,6 +105,7 @@ Library::Library(juce::AudioFormatManager &_formatManager)
     std::pair<juce::String, std::vector<track>> folder;
     folder.first = "Main";
     trackFolders.push_back(folder);
+    folderIds.push_back(generateFolderId());
   }
 
   selectedFolderIndex = 0;
@@ -158,22 +168,26 @@ Library::Library(juce::AudioFormatManager &_formatManager)
     }
   }
 
-  // 2. Defer hashing + BPM dispatch onto a background thread
-  // Pass the 'pending' vector into the lambda by value using std::move
-  juce::Thread::launch([this, pending = std::move(pending)]() {
-    
-    // Hash off-thread.
+  // 2. Defer hashing + BPM dispatch onto Library's hashPool (replaces Thread::launch).
+  juce::WeakReference<Library> weakSelf(this);
+  hashPool.addJob([weakSelf, pending = std::move(pending)]() {
+    auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob();
     for (auto& p : pending) {
+      if (job != nullptr && job->shouldExit())
+        return;
       if (! p.file.existsAsFile())
         continue;
-        
+
       auto hash = FileHasher::computeHash(p.file);
       if (hash.isEmpty())
         continue;
-        
+
       auto identity = p.identity;
-      juce::MessageManager::callAsync([this, identity, hash]() {
-        for (auto& folder : trackFolders) {
+      juce::MessageManager::callAsync([weakSelf, identity, hash]() {
+        auto* self = weakSelf.get();
+        if (self == nullptr)
+          return;
+        for (auto& folder : self->trackFolders) {
           for (auto& t : folder.second) {
             if (t.identity == identity && t.fileHash.isEmpty()) {
               t.fileHash = hash;
@@ -183,41 +197,52 @@ Library::Library(juce::AudioFormatManager &_formatManager)
       });
     }
 
+    if (job != nullptr && job->shouldExit())
+      return;
+
     // Dispatch BPM analysis once hashing is broadly settled.
-    juce::MessageManager::callAsync([this]() {
-      for (auto& folder : trackFolders) {
-        queueBpmAnalysis(folder.second);
+    juce::MessageManager::callAsync([weakSelf]() {
+      auto* self = weakSelf.get();
+      if (self == nullptr)
+        return;
+      for (auto& folder : self->trackFolders) {
+        self->queueBpmAnalysis(folder.second);
       }
     });
   });
 }
 
-/**
- * Implementation of a destructor for Library
- *
- * The trackFolders data structure is used to populate a value tree before
- * writing it to the xml file at the same path.
- *
- */
-Library::~Library() {
-  bpmAnalysisManager.removeListener(this);
+void Library::cancelBackgroundJobs(int timeoutMs) {
+  bpmAnalysisManager.cancelAll(timeoutMs);
+  hashPool.removeAllJobs(true, timeoutMs);
+  ingestPool.removeAllJobs(true, timeoutMs);
+}
 
-  // Stop coalescing timer first so it cannot dispatch a new save mid-shutdown.
+void Library::flushPendingSaveNow(int timeoutMs) {
   if (saveDebounceTimer != nullptr)
     saveDebounceTimer->stopTimer();
 
-  // Drain any in-flight ingest jobs (will respect shouldExit()).
-  ingestPool.removeAllJobs(true, 5000);
+  const juce::int64 deadlineMs = juce::Time::getMillisecondCounterHiRes() + timeoutMs;
+  while (savePool.getNumJobs() > 0) {
+    if (juce::Time::getMillisecondCounterHiRes() >= deadlineMs) {
+      savePool.removeAllJobs(true, 500);
+      break;
+    }
+    juce::Thread::sleep(5);
+  }
 
-  // Wait for any pending background save to flush.
-  savePool.removeAllJobs(true, 5000);
-
-  // Final synchronous save so the latest state hits disk safely.
   juce::ValueTree tree = buildPersistenceTree();
   if (!Library::persistTreeToDisk(tree, filePath))
-    DBG("Library::~Library - failed to save " + filePath);
+    DBG("Library::flushPendingSaveNow - failed to save " + filePath);
   else
     DBG("FILE SAVED (shutdown)");
+}
+
+Library::~Library() {
+  masterReference.clear();
+  bpmAnalysisManager.removeListener(this);
+  cancelBackgroundJobs(1000);
+  flushPendingSaveNow(5000);
 }
 
 //==============================================================================
@@ -464,6 +489,7 @@ void Library::addFolder() {
           std::pair<juce::String, std::vector<track>> folder;
           folder.first = name;
           trackFolders.push_back(folder);
+          folderIds.push_back(generateFolderId());
           selectedFolderIndex = static_cast<int>(trackFolders.size()) - 1;
           directoryComponent.updateContent();
           directoryComponent.selectRow(selectedFolderIndex);
@@ -485,6 +511,8 @@ void Library::removeFolder() {
       selectedFolderIndex < static_cast<int>(trackFolders.size()) &&
       trackFolders.size() > 1) {
     trackFolders.erase(trackFolders.begin() + selectedFolderIndex);
+    if (selectedFolderIndex < static_cast<int>(folderIds.size()))
+      folderIds.erase(folderIds.begin() + selectedFolderIndex);
     selectedFolderIndex = 0;
     directoryComponent.updateContent();
     directoryComponent.selectRow(selectedFolderIndex);
@@ -660,10 +688,14 @@ void Library::queueBpmAnalysis(std::vector<track>& tracks)
 				pending.push_back({ t.identity, t.url.getLocalFile() });
 		}
 
-		juce::Thread::launch([this, pending = std::move(pending)]() mutable
+		juce::WeakReference<Library> weakSelf(this);
+		hashPool.addJob([weakSelf, pending = std::move(pending)]() mutable
 		{
+			auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob();
 			for (auto& entry : pending)
 			{
+				if (job != nullptr && job->shouldExit())
+					return;
 				if (!entry.file.existsAsFile())
 					continue;
 
@@ -672,10 +704,13 @@ void Library::queueBpmAnalysis(std::vector<track>& tracks)
 					continue;
 
 				// Marshal result back to message thread to update the track record.
-				juce::MessageManager::callAsync([this, id = entry.identity,
+				juce::MessageManager::callAsync([weakSelf, id = entry.identity,
 				                                 file = entry.file, h = hash]()
 				{
-					for (auto& folder : trackFolders)
+					auto* self = weakSelf.get();
+					if (self == nullptr)
+						return;
+					for (auto& folder : self->trackFolders)
 					{
 						for (auto& t : folder.second)
 						{
@@ -683,7 +718,7 @@ void Library::queueBpmAnalysis(std::vector<track>& tracks)
 							{
 								t.fileHash = h;
 								if (t.bpm <= 0.0)
-									bpmAnalysisManager.analyzeTrack(file, h);
+									self->bpmAnalysisManager.analyzeTrack(file, h);
 								break;
 							}
 						}
@@ -739,13 +774,17 @@ void Library::bpmAnalysisComplete(const juce::String& fileHash, const BpmResult&
 		    selectedFolderIndex < static_cast<int>(trackFolders.size()))
 		{
 			playlistRefreshScheduled = true;
-			juce::MessageManager::callAsync([this]()
+			juce::WeakReference<Library> weakSelf(this);
+			juce::MessageManager::callAsync([weakSelf]()
 			{
-				playlistRefreshScheduled = false;
-				if (selectedFolderIndex >= 0 &&
-				    selectedFolderIndex < static_cast<int>(trackFolders.size()))
+				auto* self = weakSelf.get();
+				if (self == nullptr)
+					return;
+				self->playlistRefreshScheduled = false;
+				if (self->selectedFolderIndex >= 0 &&
+				    self->selectedFolderIndex < static_cast<int>(self->trackFolders.size()))
 				{
-					playlist.setTrackTitles(trackFolders[selectedFolderIndex].second);
+					self->playlist.setTrackTitles(self->trackFolders[self->selectedFolderIndex].second);
 				}
 			});
 		}
@@ -770,13 +809,13 @@ class Library::LibraryIngestJob : public juce::ThreadPoolJob
 public:
 	LibraryIngestJob(Library& ownerRef,
 	                 juce::Array<juce::File> filesToScan,
-	                 int targetFolderIdx,
-	                 juce::String newFolderNameIn)
+	                 juce::String targetFolderIdIn,
+	                 juce::String targetFolderNameIn)
 		: juce::ThreadPoolJob("LibraryIngest"),
-		  owner(ownerRef),
+		  ownerWeak(&ownerRef),
 		  files(std::move(filesToScan)),
-		  targetFolderIndex(targetFolderIdx),
-		  newFolderName(std::move(newFolderNameIn))
+		  targetFolderId(std::move(targetFolderIdIn)),
+		  targetFolderName(std::move(targetFolderNameIn))
 	{}
 
 	juce::ThreadPoolJob::JobStatus runJob() override
@@ -831,6 +870,12 @@ public:
 			t.identity = juce::String(hashString);
 
 			t.fileHash = FileHasher::computeHash(audioFile);
+			if (t.fileHash.isNotEmpty() && ! TrackDataCache::exists(t.fileHash))
+			{
+				const juce::String legacyHash = FileHasher::computeLegacyHash(audioFile);
+				if (legacyHash.isNotEmpty())
+					TrackDataCache::migrateFromLegacyHash(t.fileHash, legacyHash);
+			}
 			if (t.fileHash.isNotEmpty() && TrackDataCache::exists(t.fileHash))
 				t.bpm = TrackDataCache::load(t.fileHash).detectedBpm;
 
@@ -852,22 +897,26 @@ private:
 	                juce::String currentName,
 	                bool isFinal)
 	{
-		auto* ownerPtr = &owner;
-		int   idx      = targetFolderIndex;
-		auto  name     = newFolderName;
-		auto  payload  = std::make_shared<std::vector<track>>(std::move(batch));
+		auto weakOwner = ownerWeak;
+		auto fid       = targetFolderId;
+		auto name      = targetFolderName;
+		auto payload   = std::make_shared<std::vector<track>>(std::move(batch));
 		batch.clear();
 
-		juce::MessageManager::callAsync([ownerPtr, idx, name, payload, processed, total, currentName, isFinal]() {
-			ownerPtr->onIngestBatchReady(idx, name, std::move(*payload),
-			                              processed, total, currentName, isFinal);
+		juce::MessageManager::callAsync([weakOwner, fid, name, payload, processed, total, currentName, isFinal]() {
+			if (auto* ownerPtr = weakOwner.get())
+				ownerPtr->onIngestBatchReady(fid, name, std::move(*payload),
+				                             processed, total, currentName, isFinal);
 		});
 	}
 
 	void notifyProgressOnly(int processed, int total, juce::String currentName)
 	{
-		auto* ownerPtr = &owner;
-		juce::MessageManager::callAsync([ownerPtr, processed, total, currentName]() {
+		auto weakOwner = ownerWeak;
+		juce::MessageManager::callAsync([weakOwner, processed, total, currentName]() {
+			auto* ownerPtr = weakOwner.get();
+			if (ownerPtr == nullptr)
+				return;
 			{
 				juce::ScopedLock sl(ownerPtr->ingestProgressLock);
 				ownerPtr->ingestProgressText = "Importing " + juce::String(processed) + " / "
@@ -878,11 +927,46 @@ private:
 		});
 	}
 
-	Library&                  owner;
-	juce::Array<juce::File>   files;
-	int                       targetFolderIndex;
-	juce::String              newFolderName;
+	juce::WeakReference<Library> ownerWeak;
+	juce::Array<juce::File>      files;
+	juce::String                 targetFolderId;
+	juce::String                 targetFolderName;
 };
+
+juce::String Library::generateFolderId()
+{
+	return juce::Uuid().toString();
+}
+
+juce::String Library::makeUniqueFolderName(const juce::String& baseName) const
+{
+	const juce::String trimmed = baseName.trim().isNotEmpty() ? baseName.trim() : juce::String("Imported");
+	auto exists = [this](const juce::String& candidate) {
+		for (const auto& f : trackFolders)
+			if (f.first == candidate)
+				return true;
+		return false;
+	};
+	if (! exists(trimmed))
+		return trimmed;
+	for (int n = 2; n < 10000; ++n)
+	{
+		const juce::String candidate = trimmed + " (" + juce::String(n) + ")";
+		if (! exists(candidate))
+			return candidate;
+	}
+	return trimmed + " (" + juce::Uuid().toString().substring(0, 6) + ")";
+}
+
+int Library::findFolderIndexById(const juce::String& folderId) const
+{
+	if (folderId.isEmpty())
+		return -1;
+	for (size_t i = 0; i < folderIds.size() && i < trackFolders.size(); ++i)
+		if (folderIds[i] == folderId)
+			return static_cast<int>(i);
+	return -1;
+}
 
 void Library::enqueueIngest(juce::Array<juce::File> files,
                             int targetFolderIndex,
@@ -890,6 +974,23 @@ void Library::enqueueIngest(juce::Array<juce::File> files,
 {
 	if (files.isEmpty())
 		return;
+
+	juce::String targetId;
+	juce::String targetName;
+	if (targetFolderIndex >= 0 && targetFolderIndex < static_cast<int>(trackFolders.size()))
+	{
+		while (folderIds.size() < trackFolders.size())
+			folderIds.push_back(generateFolderId());
+		targetId   = folderIds[(size_t)targetFolderIndex];
+		targetName = trackFolders[(size_t)targetFolderIndex].first;
+	}
+	else
+	{
+		// New-folder import (M14): assign a permanent unique ID and deduplicated name
+		// so two imported folders with the same name stay separate ("House", "House (2)").
+		targetId   = generateFolderId();
+		targetName = makeUniqueFolderName(newFolderName);
+	}
 
 	ingestInFlight.fetch_add(1, std::memory_order_acq_rel);
 	ingestActive.store(true, std::memory_order_release);
@@ -903,45 +1004,31 @@ void Library::enqueueIngest(juce::Array<juce::File> files,
 	refreshIngestProgressUI();
 
 	ingestPool.addJob(new LibraryIngestJob(*this, std::move(files),
-	                                       targetFolderIndex,
-	                                       std::move(newFolderName)),
+	                                       std::move(targetId),
+	                                       std::move(targetName)),
 	                  true);
 }
 
-void Library::onIngestBatchReady(int targetFolderIndex,
-                                 juce::String newFolderName,
+void Library::onIngestBatchReady(juce::String targetFolderId,
+                                 juce::String targetFolderName,
                                  std::vector<track> batch,
                                  int processedCount,
                                  int totalCount,
                                  juce::String currentFileName,
                                  bool isFinalBatch)
 {
-	// Resolve / lazily create the destination folder.
-	int destIndex = targetFolderIndex;
+	// Resolve folder by permanent ID; recreate if it was deleted while importing (M14).
+	int destIndex = findFolderIndexById(targetFolderId);
 	if (destIndex < 0)
 	{
-		// New-folder ingest: create the folder on the first batch that
-		// arrives, then remember its index for subsequent batches by
-		// matching the name (cheap because batches arrive serially).
-		int existing = -1;
-		for (int i = 0; i < (int) trackFolders.size(); ++i)
-			if (trackFolders[i].first == newFolderName)
-				{ existing = i; break; }
-
-		if (existing < 0)
-		{
-			std::pair<juce::String, std::vector<track>> folder;
-			folder.first = newFolderName;
-			trackFolders.push_back(std::move(folder));
-			destIndex = static_cast<int>(trackFolders.size()) - 1;
-			selectedFolderIndex = destIndex;
-			directoryComponent.updateContent();
-			directoryComponent.selectRow(destIndex);
-		}
-		else
-		{
-			destIndex = existing;
-		}
+		std::pair<juce::String, std::vector<track>> folder;
+		folder.first = targetFolderName.isNotEmpty() ? targetFolderName : juce::String("Imported");
+		trackFolders.push_back(std::move(folder));
+		folderIds.push_back(targetFolderId.isNotEmpty() ? targetFolderId : generateFolderId());
+		destIndex = static_cast<int>(trackFolders.size()) - 1;
+		selectedFolderIndex = destIndex;
+		directoryComponent.updateContent();
+		directoryComponent.selectRow(destIndex);
 	}
 
 	if (destIndex >= 0 && destIndex < static_cast<int>(trackFolders.size()))
@@ -1063,6 +1150,8 @@ juce::ValueTree Library::buildPersistenceTree() const
 	{
 		juce::ValueTree folder(juce::Identifier(std::to_string(i)));
 		folder.setProperty(juce::Identifier("name"), trackFolders[i].first, nullptr);
+		if (i < folderIds.size() && folderIds[i].isNotEmpty())
+			folder.setProperty(juce::Identifier("id"), folderIds[i], nullptr);
 		for (size_t j = 0; j < trackFolders[i].second.size(); ++j)
 		{
 			juce::ValueTree song(juce::Identifier(std::to_string(j)));
@@ -1082,25 +1171,14 @@ juce::ValueTree Library::buildPersistenceTree() const
 
 bool Library::persistTreeToDisk(juce::ValueTree tree, juce::String filePath)
 {
-	juce::File file(filePath);
-	juce::TemporaryFile temp(file);
-	{
-		juce::FileOutputStream out(temp.getFile());
-		if (! out.openedOk())
-			return false;
-		tree.writeToStream(out);
-		out.flush();
-		if (out.getStatus().failed())
-			return false;
-	}
+	juce::MemoryBlock buf;
+	juce::MemoryOutputStream out(buf, false);
+	tree.writeToStream(out);
+	out.flush();
+	if (out.getStatus().failed())
+		return false;
 
-	if (file.getSize() > 0)
-		file.copyFileTo(file.getSiblingFile(file.getFileName() + ".bak"));
-
-	const bool ok = temp.overwriteTargetFileWithTemporary();
-	if (! ok)
-		DBG("Library::persistTreeToDisk - failed to overwrite " + filePath);
-	return ok;
+	return SafeFileWriter::writeFileSafely(juce::File(filePath), buf.getData(), buf.getSize());
 }
 
 //==============================================================================

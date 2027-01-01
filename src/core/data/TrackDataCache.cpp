@@ -1,19 +1,76 @@
 #include "TrackDataCache.h"
+#include "BackgroundJobs.h"
+#include "SafeFileWriter.h"
 #include "../analysis/WaveformBandAnalyzer.h"
+
+#include <cmath>
 
 //==============================================================================
 
-namespace {
-	/**
-	 * Single-worker background ThreadPool used by loadAsync / updateAsync.
-	 * One worker guarantees that consecutive updates for the same hash are
-	 * serialized (avoiding torn JSON files during rapid BPM editing).
-	 */
-	juce::ThreadPool& trackDataPool()
+namespace
+{
+	bool isHexChar(juce::juce_wchar c) noexcept
 	{
-		static juce::ThreadPool pool { 1 };
-		return pool;
+		return (c >= '0' && c <= '9')
+		    || (c >= 'a' && c <= 'f')
+		    || (c >= 'A' && c <= 'F');
 	}
+
+	double finiteOr(double v, double fallback) noexcept
+	{
+		return std::isfinite(v) ? v : fallback;
+	}
+
+	float finiteOrFloat(float v, float fallback) noexcept
+	{
+		return std::isfinite(v) ? v : fallback;
+	}
+} // namespace
+
+//==============================================================================
+
+bool TrackDataCache::isValidHash(const juce::String& fileHash)
+{
+	juce::String hex = fileHash;
+	if (hex.startsWith("a2-"))
+		hex = hex.substring(3);
+
+	const int len = hex.length();
+	if (len < 1 || len > 16)
+		return false;
+
+	for (int i = 0; i < len; ++i)
+		if (! isHexChar(hex[i]))
+			return false;
+
+	return true;
+}
+
+bool TrackDataCache::migrateFromLegacyHash(const juce::String& newHash,
+                                           const juce::String& legacyHash)
+{
+	if (! isValidHash(newHash) || ! isValidHash(legacyHash) || newHash == legacyHash)
+		return false;
+
+	const juce::File newJson = getCacheFile(newHash);
+	const juce::File oldJson = getCacheFile(legacyHash);
+	bool migrated = false;
+
+	if (! newJson.existsAsFile() && oldJson.existsAsFile())
+	{
+		if (oldJson.copyFileTo(newJson))
+			migrated = true;
+	}
+
+	const juce::File newBands = getBandsFile(newHash);
+	const juce::File oldBands = getBandsFile(legacyHash);
+	if (! newBands.existsAsFile() && oldBands.existsAsFile())
+	{
+		if (oldBands.copyFileTo(newBands))
+			migrated = true;
+	}
+
+	return migrated;
 }
 
 //==============================================================================
@@ -29,12 +86,12 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 {
 	TrackData data;
 
-	juce::File file = getCacheFile(fileHash);
-	if (!file.existsAsFile())
+	const juce::File file = getCacheFile(fileHash);
+	if (file == juce::File() || ! file.existsAsFile())
 		return data;
 
-	juce::String content = file.loadFileAsString();
-	juce::var parsed = juce::JSON::parse(content);
+	const juce::String content = file.loadFileAsString();
+	const juce::var parsed = juce::JSON::parse(content);
 
 	if (parsed.isObject())
 	{
@@ -42,11 +99,11 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 			data.analysisVersion = static_cast<int>(parsed["analysisVersion"]);
 		if (parsed.hasProperty("detectedBpm"))
 		{
-			const double bpm = static_cast<double>(parsed["detectedBpm"]);
+			const double bpm = finiteOr(static_cast<double>(parsed["detectedBpm"]), 0.0);
 			data.detectedBpm = isPlausibleBpm(bpm) ? bpm : 0.0;
 		}
 		if (parsed.hasProperty("confidence"))
-			data.confidence = static_cast<double>(parsed["confidence"]);
+			data.confidence = juce::jlimit(0.0, 1.0, finiteOr(static_cast<double>(parsed["confidence"]), 0.0));
 
 		// Legacy beatGrid fields
 		juce::var bg = parsed["beatGrid"];
@@ -54,11 +111,11 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 		{
 			if (bg.hasProperty("bpm"))
 			{
-				const double bpm = static_cast<double>(bg["bpm"]);
+				const double bpm = finiteOr(static_cast<double>(bg["bpm"]), 0.0);
 				data.beatGrid.bpm = isPlausibleBpm(bpm) ? bpm : 0.0;
 			}
 			if (bg.hasProperty("gridOffsetSecs"))
-				data.beatGrid.gridOffsetSecs = static_cast<double>(bg["gridOffsetSecs"]);
+				data.beatGrid.gridOffsetSecs = finiteOr(static_cast<double>(bg["gridOffsetSecs"]), 0.0);
 			if (bg.hasProperty("isManualBpm"))
 				data.beatGrid.isManualBpm = static_cast<bool>(bg["isManualBpm"]);
 			if (bg.hasProperty("isManualOffset"))
@@ -71,18 +128,18 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 		{
 			if (detVar.hasProperty("bpm"))
 			{
-				const double bpm = static_cast<double>(detVar["bpm"]);
+				const double bpm = finiteOr(static_cast<double>(detVar["bpm"]), 0.0);
 				data.detected.bpm = isPlausibleBpm(bpm) ? bpm : 0.0;
 			}
 			if (detVar.hasProperty("offsetSecs"))
-				data.detected.offsetSecs = static_cast<double>(detVar["offsetSecs"]);
+				data.detected.offsetSecs = finiteOr(static_cast<double>(detVar["offsetSecs"]), 0.0);
 			if (detVar.hasProperty("altBpm"))
 			{
-				const double alt = static_cast<double>(detVar["altBpm"]);
+				const double alt = finiteOr(static_cast<double>(detVar["altBpm"]), 0.0);
 				data.detected.altBpm = isPlausibleBpm(alt) ? alt : 0.0;
 			}
 			if (detVar.hasProperty("confidence"))
-				data.detected.confidence = static_cast<double>(detVar["confidence"]);
+				data.detected.confidence = juce::jlimit(0.0, 1.0, finiteOr(static_cast<double>(detVar["confidence"]), 0.0));
 			if (detVar.hasProperty("version"))
 				data.detected.version = static_cast<int>(detVar["version"]);
 			if (detVar.hasProperty("downbeatUncertain"))
@@ -101,7 +158,7 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 		{
 			if (manVar.hasProperty("bpm"))
 			{
-				const double bpm = static_cast<double>(manVar["bpm"]);
+				const double bpm = finiteOr(static_cast<double>(manVar["bpm"]), 0.0);
 				if (isPlausibleBpm(bpm))
 				{
 					data.manual.hasBpm = true;
@@ -110,8 +167,12 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 			}
 			if (manVar.hasProperty("offsetSecs"))
 			{
-				data.manual.hasOffset  = true;
-				data.manual.offsetSecs = static_cast<double>(manVar["offsetSecs"]);
+				const double offs = finiteOr(static_cast<double>(manVar["offsetSecs"]), std::numeric_limits<double>::quiet_NaN());
+				if (std::isfinite(offs))
+				{
+					data.manual.hasOffset  = true;
+					data.manual.offsetSecs = offs;
+				}
 			}
 		}
 		else
@@ -131,6 +192,7 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 
 		data.resolveEffectiveBeatGrid();
 
+		// Validate hot cues (positions in [0, 1], hue in [0, 1], no NaN).
 		juce::var hotCuesVar = parsed["hotCues"];
 		if (hotCuesVar.isArray())
 		{
@@ -144,27 +206,47 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 					if (obj != nullptr)
 					{
 						if (obj->hasProperty("relativePos"))
-							data.hotCues[i].relativePos = static_cast<double>(obj->getProperty("relativePos"));
+						{
+							const double pos = finiteOr(static_cast<double>(obj->getProperty("relativePos")), -1.0);
+							data.hotCues[i].relativePos = (pos >= 0.0 && pos <= 1.0) ? pos : -1.0;
+						}
 						if (obj->hasProperty("hue"))
-							data.hotCues[i].hue = static_cast<float>(obj->getProperty("hue"));
+						{
+							const float hue = finiteOrFloat(static_cast<float>(obj->getProperty("hue")), 0.0f);
+							data.hotCues[i].hue = juce::jlimit(0.0f, 1.0f, hue);
+						}
 					}
 				}
 			}
 		}
 
+		// Validate loop bounds: both in [0, 1] and loopOut > loopIn.
 		if (parsed.hasProperty("loopInRelative"))
-			data.loopInRelative = static_cast<double>(parsed["loopInRelative"]);
+			data.loopInRelative = finiteOr(static_cast<double>(parsed["loopInRelative"]), -1.0);
 		if (parsed.hasProperty("loopOutRelative"))
-			data.loopOutRelative = static_cast<double>(parsed["loopOutRelative"]);
+			data.loopOutRelative = finiteOr(static_cast<double>(parsed["loopOutRelative"]), -1.0);
 		if (parsed.hasProperty("loopActive"))
 			data.loopActive = static_cast<bool>(parsed["loopActive"]);
+
+		if (! (data.loopInRelative >= 0.0 && data.loopInRelative <= 1.0
+		    && data.loopOutRelative >= 0.0 && data.loopOutRelative <= 1.0
+		    && data.loopOutRelative > data.loopInRelative))
+		{
+			data.loopInRelative  = -1.0;
+			data.loopOutRelative = -1.0;
+			data.loopActive      = false;
+		}
+
 		if (parsed.hasProperty("cuePointRelative"))
 		{
-			const double cueRel = static_cast<double>(parsed["cuePointRelative"]);
+			const double cueRel = finiteOr(static_cast<double>(parsed["cuePointRelative"]), -1.0);
 			data.cuePointRelative = (cueRel >= 0.0 && cueRel <= 1.0) ? cueRel : -1.0;
 		}
 		if (parsed.hasProperty("trimDb"))
-			data.trimDb = juce::jlimit(-12.0, 12.0, static_cast<double>(parsed["trimDb"]));
+		{
+			const double trim = finiteOr(static_cast<double>(parsed["trimDb"]), 0.0);
+			data.trimDb = juce::jlimit(-12.0, 12.0, trim);
+		}
 	}
 
 	return data;
@@ -173,14 +255,14 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 /**
  * Implementation of save method for TrackDataCache
  *
- * Writes a TrackData as a JSON file to ~/.otodecks/trackdata/<fileHash>.json.
- * Creates the trackdata directory if it does not exist.
+ * Writes a TrackData as a JSON file to ~/.otodecks/trackdata/<fileHash>.json
+ * using SafeFileWriter (temporary file + verification + .bak backup).
  */
 void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
 {
-	juce::File dir = getCacheDirectory();
-	if (!dir.isDirectory())
-		dir.createDirectory();
+	const juce::File file = getCacheFile(fileHash);
+	if (file == juce::File())
+		return;
 
 	TrackData resolved = data;
 	resolved.resolveEffectiveBeatGrid();
@@ -201,6 +283,7 @@ void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
 	detObj->setProperty("downbeatUncertain", resolved.detected.downbeatUncertain);
 
 	auto* obj = new juce::DynamicObject();
+	obj->setProperty("formatVersion", TrackData::kFormatVersion);
 	obj->setProperty("analysisVersion", resolved.detected.version);
 	obj->setProperty("detectedBpm", resolved.detected.bpm);
 	obj->setProperty("confidence", resolved.detected.confidence);
@@ -232,11 +315,9 @@ void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
 	obj->setProperty("cuePointRelative", data.cuePointRelative);
 	obj->setProperty("trimDb", data.trimDb);
 
-	juce::var jsonVar(obj);
-	juce::String jsonString = juce::JSON::toString(jsonVar);
-
-	juce::File file = getCacheFile(fileHash);
-	file.replaceWithText(jsonString);
+	const juce::var jsonVar(obj);
+	const juce::String jsonString = juce::JSON::toString(jsonVar);
+	SafeFileWriter::writeFileSafely(file, jsonString);
 }
 
 /**
@@ -244,7 +325,8 @@ void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
  */
 bool TrackDataCache::exists(const juce::String& fileHash)
 {
-	return getCacheFile(fileHash).existsAsFile();
+	const juce::File file = getCacheFile(fileHash);
+	return file != juce::File() && file.existsAsFile();
 }
 
 /**
@@ -258,36 +340,34 @@ juce::File TrackDataCache::getCacheDirectory()
 }
 
 /**
- * Returns the file for a specific track's cached data.
+ * Returns the file for a specific track's cached data, or empty File if invalid.
  */
 juce::File TrackDataCache::getCacheFile(const juce::String& fileHash)
 {
+	if (! isValidHash(fileHash))
+		return {};
 	return getCacheDirectory().getChildFile(fileHash + ".json");
 }
 
 /**
- * Returns the file for a specific track's cached waveform band data.
+ * Returns the file for a specific track's cached waveform band data, or empty File if invalid.
  */
 juce::File TrackDataCache::getBandsFile(const juce::String& fileHash)
 {
+	if (! isValidHash(fileHash))
+		return {};
 	return getCacheDirectory().getChildFile(fileHash + ".bands");
 }
 
 //==============================================================================
 
-/**
- * Implementation of loadAsync method for TrackDataCache.
- *
- * Schedules the synchronous load on the dedicated worker pool and posts the
- * result back to the message thread once parsing is complete.
- */
 void TrackDataCache::loadAsync(const juce::String& fileHash,
                                std::function<void(TrackData)> onLoaded)
 {
-	if (! onLoaded || fileHash.isEmpty())
+	if (! onLoaded || ! isValidHash(fileHash))
 		return;
 
-	trackDataPool().addJob([hash = fileHash, cb = std::move(onLoaded)]() mutable {
+	BackgroundJobs::instance().trackDataPool().addJob([hash = fileHash, cb = std::move(onLoaded)]() mutable {
 		TrackData data = TrackDataCache::load(hash);
 		juce::MessageManager::callAsync([cb = std::move(cb), data = std::move(data)]() mutable {
 			cb(std::move(data));
@@ -295,19 +375,13 @@ void TrackDataCache::loadAsync(const juce::String& fileHash,
 	});
 }
 
-/**
- * Implementation of updateAsync method for TrackDataCache.
- *
- * Read-modify-write on the worker thread. Sequential calls are serialized
- * by the single-worker pool, preventing torn JSON files during rapid edits.
- */
 void TrackDataCache::updateAsync(const juce::String& fileHash,
                                  std::function<void(TrackData&)> mutator)
 {
-	if (! mutator || fileHash.isEmpty())
+	if (! mutator || ! isValidHash(fileHash))
 		return;
 
-	trackDataPool().addJob([hash = fileHash, mut = std::move(mutator)]() mutable {
+	BackgroundJobs::instance().trackDataPool().addJob([hash = fileHash, mut = std::move(mutator)]() mutable {
 		TrackData data = TrackDataCache::load(hash);
 		mut(data);
 		TrackDataCache::save(hash, data);
@@ -328,17 +402,11 @@ namespace {
 	constexpr char kBandMagic3 = '1';
 }
 
-/**
- * Implementation of loadBands for TrackDataCache.
- */
 std::shared_ptr<const std::vector<BandFrame>>
 TrackDataCache::loadBands(const juce::String& fileHash)
 {
-	if (fileHash.isEmpty())
-		return nullptr;
-
-	juce::File file = getBandsFile(fileHash);
-	if (! file.existsAsFile())
+	const juce::File file = getBandsFile(fileHash);
+	if (file == juce::File() || ! file.existsAsFile())
 		return nullptr;
 
 	juce::FileInputStream in(file);
@@ -365,34 +433,26 @@ TrackDataCache::loadBands(const juce::String& fileHash)
 	return std::shared_ptr<const std::vector<BandFrame>>(std::move(bands));
 }
 
-/**
- * Implementation of saveBands for TrackDataCache.
- */
 void TrackDataCache::saveBands(const juce::String& fileHash,
                                const std::vector<BandFrame>& bands)
 {
-	if (fileHash.isEmpty() || bands.empty())
+	if (bands.empty())
 		return;
 
-	juce::File dir = getCacheDirectory();
-	if (! dir.isDirectory())
-		dir.createDirectory();
+	const juce::File file = getBandsFile(fileHash);
+	if (file == juce::File())
+		return;
 
-	juce::File file = getBandsFile(fileHash);
-	juce::TemporaryFile tmp(file);
+	juce::MemoryBlock buf;
+	buf.ensureSize(8 + bands.size() * sizeof(BandFrame));
+	juce::MemoryOutputStream out(buf, false);
+	out.writeByte(kBandMagic0);
+	out.writeByte(kBandMagic1);
+	out.writeByte(kBandMagic2);
+	out.writeByte(kBandMagic3);
+	out.writeInt(static_cast<int>(bands.size()));
+	out.write(bands.data(), bands.size() * sizeof(BandFrame));
+	out.flush();
 
-	{
-		juce::FileOutputStream out(tmp.getFile());
-		if (! out.openedOk())
-			return;
-		out.writeByte(kBandMagic0);
-		out.writeByte(kBandMagic1);
-		out.writeByte(kBandMagic2);
-		out.writeByte(kBandMagic3);
-		out.writeInt((int)bands.size());
-		out.write(bands.data(), bands.size() * sizeof(BandFrame));
-		out.flush();
-	}
-
-	tmp.overwriteTargetFileWithTemporary();
+	SafeFileWriter::writeFileSafely(file, buf.getData(), buf.getSize());
 }

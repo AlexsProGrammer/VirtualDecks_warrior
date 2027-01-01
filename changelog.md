@@ -2,6 +2,43 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.16] - 2027-01-01
+
+Plan 10 – Data and stability (`H41`, `M9`, `M10`, `M11`, `M12`, `M13`, `M14`, `M16`, `M17`, `M30`).
+
+### Added
+- **Atomic file writer (`src/core/data/SafeFileWriter.{h,cpp}`):**
+  - Added `SafeFileWriter::writeFileSafely()` writing to a sibling temporary file, verifying open/write/flush/size/replace steps, keeping a single `.bak` backup of the previous non-empty file, and notifying the UI once on failure (e.g. disk full).
+  - Switched `Library`, `TrackDataCache` (JSON + `.bands`), `AppSettings`, `MidiMappings`, and `KeyboardController` persistence to use `SafeFileWriter`.
+- **Central background pool owner (`src/core/data/BackgroundJobs.{h,cpp}`):**
+  - Replaced function-local static `ThreadPool`s (`trackDataPool`, `fileHashPool`, `bandAnalyzerPool`) with members of `BackgroundJobs` for explicit shutdown ordering: fast cancellation (1 s) for analysis/hashing and draining (5 s) for pending track-data writes (`M10`).
+- **Audio-only track hashing (`src/core/data/FileHasher.{h,cpp}`):**
+  - Hashed only the audio payload (`a2-<hex>`), skipping leading ID3v2 tags, trailing ID3v1/APEv2 tags, FLAC metadata blocks, and non-`mdat` MP4 atoms so editing tags keeps cues and beat grids attached (`M13`).
+  - Added `FileHasher::computeLegacyHash()` and `TrackDataCache::migrateFromLegacyHash()` to migrate old cache files off-thread on import.
+- **Plan 10 unit tests (`tests/EngineTests.cpp`, `tests/CMakeLists.txt`):**
+  - Added tests for hash validation (`M30`), atomic Unicode writes with `.bak` backup (`SafeFileWriter`), and tag-independent audio hashing (`M13`).
+
+### Changed
+- **Clean exit and async lifetime safety (`H41`):**
+  - Replaced both `juce::Thread::launch` calls in `Library` with `shouldExit()`-aware jobs on `Library::hashPool`.
+  - Replaced raw `this` / `ownerPtr` / `mgr` captures in `callAsync` across `Library`, `BpmAnalysisManager`, `DeckGUI`, `MidiMappingsPanel`, and `MainComponent` with `WeakReference` or `Component::SafePointer`.
+  - Gave `WaveformBandAnalyzer` a job-local `AudioFormatManager` and cooperative `shouldExit()` checks between read blocks.
+  - Enforced shutdown order in `MainComponent::~MainComponent()`: stop keyboard/MIDI → stop audio → cancel analysis & import → flush settings, library, and track-data saves.
+- **Track data validation and safe cue merging (`M9`, `M10`, `M30`):**
+  - Added `TrackDataCache::isValidHash()` accepting `1–16` hex characters (with optional `a2-` prefix) and enforced it in `getCacheFile()` and `getBandsFile()`.
+  - Validated loaded JSON values for finiteness, `[0, 1]` cue/loop/hue ranges, `loopOut > loopIn`, and added `"formatVersion": 1` to saved JSON.
+  - Added `trackDataLoaded` and early-edit merge flags on `DeckGUI` so hot cues or loops changed before initial cache load completes merge cleanly instead of overwriting stored cues.
+- **In-memory debounced settings (`M11`, `M12`):**
+  - Cached `AppSettings.xml` in memory inside `SettingsStore`, writing safely 500 ms after the last change and immediately on exit via `AppSettings::flushPendingSave()`.
+  - Added `juce::ChangeListener` in `SettingsPanel` to persist master/headphone audio devices whenever they change, not only when the panel closes.
+  - Saved master, headphone, and cue/master mix gains on every `onValueChange` so scroll-wheel adjustments are persisted.
+- **Permanent library folder IDs (`M14`):**
+  - Added persistent UUID `folderIds` parallel to `trackFolders` in `Library` XML. Imports resolve by ID (recreating the folder if deleted mid-import) and deduplicate newly imported folder names (`"House"`, `"House (2)"`).
+
+### Fixed
+- **Initialised uninitialised `DeckGUI` members (`M16`):** Initialised `prevPlayerPos = -1.0`, `draggedIndex = -1`, `flash = false`, `counter = 0`, and `volRMS = -100.0f` in `DeckGUI.h`.
+- **Windows Unicode paths in TagLib (`M17`):** Passed `filePath.toWideCharPointer()` to `TagLib::FileRef` under `#if JUCE_WINDOWS` in `BpmDetector::readBpmFromMetadata()`.
+
 ## [0.9.15] - 2027-01-01
 
 Plan 09 – Sync, quantize and loops (`H9`, `H21`, `H22`, `M6`).

@@ -70,20 +70,28 @@ MidiMappingsPanel::MidiMappingsPanel(Midi::MidiMapper& mapper_) :
     refreshDeviceList();
     updateStatusLabel();
 
-    deviceListConnection = juce::MidiDeviceListConnection::make([this]() {
-        juce::MessageManager::callAsync([this]() {
-            onDeviceListChanged();
+    juce::Component::SafePointer<MidiMappingsPanel> safeThis(this);
+    deviceListConnection = juce::MidiDeviceListConnection::make([safeThis]() {
+        juce::MessageManager::callAsync([safeThis]() {
+            if (auto* self = safeThis.getComponent())
+                self->onDeviceListChanged();
         });
     });
 
-    juce::MessageManager::callAsync([this]() {
-        restoreSavedInputDevice();
-        restoreSavedOutputDevice();
-        offerLegacyHotCueConversion();
+    juce::MessageManager::callAsync([safeThis]() {
+        if (auto* self = safeThis.getComponent())
+        {
+            self->restoreSavedInputDevice();
+            self->restoreSavedOutputDevice();
+            self->offerLegacyHotCueConversion();
+        }
     });
 }
 
-MidiMappingsPanel::~MidiMappingsPanel() = default;
+MidiMappingsPanel::~MidiMappingsPanel()
+{
+    deviceListConnection = {};
+}
 
 void MidiMappingsPanel::paint(juce::Graphics& g)
 {

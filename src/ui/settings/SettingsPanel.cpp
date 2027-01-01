@@ -118,6 +118,7 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 		if (masterGainCallback)
 			masterGainCallback(value);
 		masterVolDisplayLabel.setText(juce::String::formatted("%.2f", value), juce::dontSendNotification);
+		AppSettings::saveMasterGain(value);
 	};
 	masterVolSlider.onDragEnd = [this]
 	{
@@ -142,6 +143,7 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 		if (headphoneGainCallback)
 			headphoneGainCallback(value);
 		headphoneVolDisplayLabel.setText(juce::String::formatted("%.2f", value), juce::dontSendNotification);
+		AppSettings::saveHeadphoneGain(value);
 	};
 	headphoneVolSlider.onDragEnd = [this]
 	{
@@ -194,13 +196,33 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	midiTabBtn.onClick = [this] { showTab(2); };
 	keyboardTabBtn.onClick = [this] { showTab(3); };
 
+	// Persist audio devices immediately whenever they change (Plan 10, M12).
+	this->masterManager.addChangeListener(this);
+	this->headphoneManager.addChangeListener(this);
+
 	showTab(1);
 }
 
 SettingsPanel::~SettingsPanel()
 {
+	masterManager.removeChangeListener(this);
+	headphoneManager.removeChangeListener(this);
 	if (testToneCallback)
 		testToneCallback(false);
+}
+
+void SettingsPanel::changeListenerCallback(juce::ChangeBroadcaster* source)
+{
+	if (source == &masterManager)
+	{
+		if (auto xml = masterManager.createStateXml())
+			AppSettings::saveMasterDeviceState(xml.get());
+	}
+	else if (source == &headphoneManager)
+	{
+		if (auto xml = headphoneManager.createStateXml())
+			AppSettings::saveHeadphoneDeviceState(xml.get());
+	}
 }
 
 void SettingsPanel::setHeadphoneWarning(const juce::String& warningText)

@@ -150,4 +150,10 @@ namespace AppSettings
 	 * Save whether headphones should use outputs 3/4 of the master audio interface.
 	 */
 	void saveUseOutputs34ForHeadphones(bool use);
+
+	/**
+	 * Immediately write any pending debounced settings changes to disk (Plan 10, M11).
+	 * Safe to call during shutdown.
+	 */
+	void flushPendingSave();
 } // namespace AppSettings

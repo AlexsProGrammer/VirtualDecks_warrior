@@ -10,7 +10,8 @@
  * Call openSettings() / closeSettings() on the parent (MainComponent) to
  * animate this panel into / out of view.
  */
-class SettingsPanel : public juce::Component
+class SettingsPanel : public juce::Component,
+                      private juce::ChangeListener
 {
 public:
 	/**
@@ -56,6 +57,7 @@ public:
 	void resized() override;
 
 private:
+	void changeListenerCallback(juce::ChangeBroadcaster* source) override;
 	int currentTab = 1;
 
 	std::function<void()> closeCallback;

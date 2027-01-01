@@ -1877,6 +1877,9 @@ void DeckGUI::finishLoadDeck() {
 	// Update current track identity early so async callbacks below can stale-guard against it.
 	currentTrackIdentity = t.identity;
 	currentFileHash = t.fileHash;
+	trackDataLoaded = currentFileHash.isEmpty();
+	hotCueDirtyBeforeLoad.fill(false);
+	loopDirtyBeforeLoad = false;
 
 	// Kick off off-thread 3-band waveform analysis. Result is delivered on the
 	// message thread; we stale-guard against a newer track being loaded.
@@ -1933,11 +1936,19 @@ void DeckGUI::finishLoadDeck() {
 			else {
 				self->bpmAnalyzing = false;
 			}
-			self->deckController.clearAllHotCues();
+			// Plan 10 (M9): merge hot cues edited before cached data finished loading.
+			// New user edits win for their slot; unmodified slots come from the file.
+			bool anyEarlyEdit = self->loopDirtyBeforeLoad;
 			for (int i = 0; i < (int)self->cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
+				if (self->hotCueDirtyBeforeLoad[(size_t)i]) {
+					anyEarlyEdit = true;
+					continue;
+				}
 				auto& cp = cached.hotCues[i];
 				if (cp.relativePos >= 0.0)
 					self->deckController.setHotCueValue(i, cp.relativePos, cp.hue);
+				else
+					self->deckController.clearHotCue(i);
 			}
 			self->waveformDisplay.setCuePoints(self->deckController.getHotCues());
 			self->zoomedDisplay->setCuePoints(self->deckController.getHotCues());
@@ -1945,7 +1956,8 @@ void DeckGUI::finishLoadDeck() {
 
 			// Plan 09 (H9, M6): single atomic SetLoop command — restored loops
 			// always start INACTIVE and never move the playhead.
-			if (cached.loopInRelative >= 0.0 && cached.loopOutRelative > cached.loopInRelative) {
+			if (! self->loopDirtyBeforeLoad
+			    && cached.loopInRelative >= 0.0 && cached.loopOutRelative > cached.loopInRelative) {
 				double length = self->player->getLengthInSeconds();
 				if (length > 0.0) {
 					self->player->setLoop(cached.loopInRelative * length,
@@ -1953,6 +1965,12 @@ void DeckGUI::finishLoadDeck() {
 					                      false);
 				}
 			}
+
+			self->trackDataLoaded = true;
+			self->hotCueDirtyBeforeLoad.fill(false);
+			self->loopDirtyBeforeLoad = false;
+			if (anyEarlyEdit)
+				self->scheduleSaveHotCues();
 
 			if (self->startAtFirstHotCueSetting) {
 				if (cached.hotCues[0].relativePos >= 0.0)
@@ -2114,6 +2132,18 @@ void DeckGUI::saveHotCuesToCache()
 {
 	if (currentFileHash.isEmpty())
 		return;
+
+	// Plan 10 (M9): never overwrite stored cues/loops before initial load finishes.
+	if (! trackDataLoaded)
+	{
+		const auto& hc = deckController.getHotCues();
+		for (int i = 0; i < 6; ++i)
+			if (hc[i].isSet())
+				hotCueDirtyBeforeLoad[(size_t)i] = true;
+		if (player->getLoopInRelative() >= 0.0 || player->getLoopOutRelative() >= 0.0)
+			loopDirtyBeforeLoad = true;
+		return;
+	}
 
 	const auto& hc = deckController.getHotCues();
 	std::array<CuePoint, 6> snapshot;
@@ -2557,19 +2587,39 @@ void DeckGUI::executePendingAction() {
 			break;
 		case PendingQuantizeAction::Type::LoopIn:
 			player->setLoopIn();
-			juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
+			{
+				juce::Component::SafePointer<DeckGUI> safeSelf(this);
+				juce::MessageManager::callAsync([safeSelf] {
+					if (auto* self = safeSelf.getComponent()) self->saveHotCuesToCache();
+				});
+			}
 			break;
 		case PendingQuantizeAction::Type::LoopOut:
 			player->setLoopOut();
-			juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
+			{
+				juce::Component::SafePointer<DeckGUI> safeSelf(this);
+				juce::MessageManager::callAsync([safeSelf] {
+					if (auto* self = safeSelf.getComponent()) self->saveHotCuesToCache();
+				});
+			}
 			break;
 		case PendingQuantizeAction::Type::LoopHalve:
 			player->halveLoop();
-			juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
+			{
+				juce::Component::SafePointer<DeckGUI> safeSelf(this);
+				juce::MessageManager::callAsync([safeSelf] {
+					if (auto* self = safeSelf.getComponent()) self->saveHotCuesToCache();
+				});
+			}
 			break;
 		case PendingQuantizeAction::Type::LoopDouble:
 			player->doubleLoop();
-			juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
+			{
+				juce::Component::SafePointer<DeckGUI> safeSelf(this);
+				juce::MessageManager::callAsync([safeSelf] {
+					if (auto* self = safeSelf.getComponent()) self->saveHotCuesToCache();
+				});
+			}
 			break;
 		case PendingQuantizeAction::Type::BeatJump:
 			player->beatJump(action.beatJumpBeats);

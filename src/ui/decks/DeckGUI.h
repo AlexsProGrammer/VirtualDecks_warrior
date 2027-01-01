@@ -485,22 +485,22 @@ public:
 	bool lastRenderedPlaying = false;
 
 	/// Previous audio player position used to compare to the current player position.
-	double prevPlayerPos;
+	double prevPlayerPos = -1.0;
 
 	/// Determines if the player can continue playing
 	bool canContinue = true;
 
 	/// Determines the WaveformDisplay object being dragged in displays vector.
-	int draggedIndex;
+	int draggedIndex = -1;
 
 	/// Determines if cue buttons should be lit up with their hue colours in cueTargets map.
-	bool flash;
+	bool flash = false;
 
 	/// Simple counter that increments every call to timerCallback
-	int counter;
+	int counter = 0;
 
 	/// Determines the average root mean square value derived from the DJAudioPlayer
-	float volRMS;
+	float volRMS = -100.0f;
 
 	//==============================================================================
 	// Tab mode: Hot Cues vs Beat Grid
@@ -760,6 +760,15 @@ public:
 
 	/// Content-based file hash of the currently loaded track
 	juce::String currentFileHash;
+
+	/// True once stored TrackDataCache values have been loaded for currentFileHash (M9).
+	bool trackDataLoaded = false;
+
+	/// Tracks hot cue slots edited before initial cache load completes so they merge cleanly (M9).
+	std::array<bool, 6> hotCueDirtyBeforeLoad {};
+
+	/// True if loop state was edited before initial cache load completes (M9).
+	bool loopDirtyBeforeLoad = false;
 
 	/// Helper to save current beat grid + detected BPM to the track data cache
 	void saveTrackData(const BeatGrid& grid);

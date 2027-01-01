@@ -56,6 +56,9 @@ struct ManualGridData {
 };
 
 struct TrackData {
+	/// Current JSON schema format version (Plan 10, Step 3).
+	static constexpr int kFormatVersion = 1;
+
 	/// Current BPM analysis version. Bump when the detector improves so old
 	/// tracks are re-analysed once without wiping user cues/loops/manual grids.
 	static constexpr int kAnalysisVersion = 2;
@@ -120,6 +123,20 @@ struct TrackData {
  */
 class TrackDataCache {
 public:
+	/**
+	 * Validate a track data hash (M30): must be 1..16 hex chars, optionally
+	 * prefixed with "a2-". Rejects path traversal and malformed names.
+	 */
+	static bool isValidHash(const juce::String& fileHash);
+
+	/**
+	 * Copy legacy v1 track data (and bands file, if present) to the new v2
+	 * hash when the new hash has no cached data yet (M13).
+	 * Returns true if legacy data was migrated.
+	 */
+	static bool migrateFromLegacyHash(const juce::String& newHash,
+	                                  const juce::String& legacyHash);
+
 	/**
 	 * Load cached track data for a given file hash.
 	 *

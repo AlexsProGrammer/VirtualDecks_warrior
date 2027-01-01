@@ -16,6 +16,9 @@ target_sources(vd_tests PRIVATE
     "${VD_ROOT}/src/core/midi/MidiMapper.cpp"
     "${VD_ROOT}/src/core/data/MidiMappings.cpp"
     "${VD_ROOT}/src/core/data/TrackDataCache.cpp"
+    "${VD_ROOT}/src/core/data/SafeFileWriter.cpp"
+    "${VD_ROOT}/src/core/data/BackgroundJobs.cpp"
+    "${VD_ROOT}/src/core/data/FileHasher.cpp"
     "${VD_ROOT}/src/core/effects/FxFactory.cpp")
 
 target_include_directories(vd_tests PRIVATE

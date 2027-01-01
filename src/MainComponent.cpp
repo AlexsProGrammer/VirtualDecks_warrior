@@ -1,5 +1,7 @@
 #include "MainComponent.h"
 #include "core/effects/FxSettings.h"
+#include "core/data/BackgroundJobs.h"
+#include "core/data/SafeFileWriter.h"
 
 //==============================================================================
 
@@ -14,6 +16,13 @@
  */
 MainComponent::MainComponent()
 {
+	SafeFileWriter::setErrorHandler([](const juce::String& message) {
+		juce::AlertWindow::showMessageBoxAsync(
+			juce::MessageBoxIconType::WarningIcon,
+			"Save Error",
+			message);
+	});
+
 	setSize(800, 600);
 
 	auto initAudio = [this]() {
@@ -139,7 +148,9 @@ MainComponent::MainComponent()
 	cueMixSlider.setTooltip("Cue / Master headphone mix (left = cue, right = master)");
 	cueMixSlider.onValueChange = [this]()
 	{
-		audioEngine.setCueMasterMix((float) cueMixSlider.getValue());
+		const float mix = (float) cueMixSlider.getValue();
+		audioEngine.setCueMasterMix(mix);
+		AppSettings::saveCueMasterMix(mix);
 	};
 	cueMixSlider.onDragEnd = [this]()
 	{
@@ -163,6 +174,7 @@ MainComponent::MainComponent()
 		audioEngine.setHeadphoneOutputGain(g);
 		if (settingsPanel != nullptr)
 			settingsPanel->setHeadphoneGainDisplay(g);
+		AppSettings::saveHeadphoneGain(g);
 	};
 	hpVolSlider.onDragEnd = [this]()
 	{
@@ -194,9 +206,11 @@ MainComponent::MainComponent()
 	midiMapper.setOutputMappings(MidiMappings::loadOutputMappings(fileOutDeviceId));
 	tryReconnectSavedMidiDevices();
 
-	midiDeviceListConnection = juce::MidiDeviceListConnection::make([this]() {
-		juce::MessageManager::callAsync([this]() {
-			tryReconnectSavedMidiDevices();
+	juce::Component::SafePointer<MainComponent> safeThis(this);
+	midiDeviceListConnection = juce::MidiDeviceListConnection::make([safeThis]() {
+		juce::MessageManager::callAsync([safeThis]() {
+			if (auto* self = safeThis.getComponent())
+				self->tryReconnectSavedMidiDevices();
 		});
 	});
 	if (midiMapper.getActiveDeviceIdentifier().isEmpty()) {
@@ -480,14 +494,31 @@ MainComponent::MainComponent()
  */
 MainComponent::~MainComponent()
 {
+	// Plan 10, Step 1 shutdown order:
+	//   1. Stop keyboard & MIDI
+	//   2. Stop audio
+	//   3. Cancel analysis and import
+	//   4. Write pending data
+	//   5. Window closes
 	removeKeyListener(&keyboardListener);
 	keyboardController.releaseAllHeld();
-	stopTimer();
-	cueDeviceManager.removeAudioCallback(&cueCallback);
+	midiDeviceListConnection = {};
 	midiMapper.sendAllFeedbackOff();
 	midiMapper.closeDevice();
 	midiMapper.closeOutputDevice();
+
+	stopTimer();
+	cueDeviceManager.removeAudioCallback(&cueCallback);
 	shutdownAudio();
+
+	library.cancelBackgroundJobs(1000);
+	BackgroundJobs::instance().cancelAnalysis(1000);
+
+	AppSettings::flushPendingSave();
+	library.flushPendingSaveNow(5000);
+	BackgroundJobs::instance().flushTrackData(5000);
+
+	SafeFileWriter::setErrorHandler(nullptr);
 }
 
 //==============================================================================

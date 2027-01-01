@@ -1,4 +1,5 @@
 #include "MidiMappings.h"
+#include "SafeFileWriter.h"
 #include <array>
 
 namespace MidiMappings
@@ -318,7 +319,7 @@ namespace MidiMappings
             outputSection->addChildElement(child);
         }
 
-        return root->writeTo(targetFile, juce::XmlElement::TextFormat{});
+        return SafeFileWriter::writeFileSafely(targetFile, root->toString(juce::XmlElement::TextFormat{}));
     }
 
     std::vector<Midi::MidiOutputEntry> loadOutputMappings(juce::String& outOutputDeviceId,
@@ -455,7 +456,7 @@ namespace MidiMappings
             inputSection->addChildElement(child);
         }
 
-        return root->writeTo(targetFile, juce::XmlElement::TextFormat{});
+        return SafeFileWriter::writeFileSafely(targetFile, root->toString(juce::XmlElement::TextFormat{}));
     }
 
     static std::vector<Midi::MidiMappingEntry> getDefaultMappings()

@@ -1,18 +1,11 @@
 #include "WaveformBandAnalyzer.h"
 #include "../data/TrackDataCache.h"
+#include "../data/BackgroundJobs.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace {
-	/// Dedicated background pool for offline waveform analysis. 2 workers so the
-	/// two decks can be processed in parallel without starving BPM detection.
-	juce::ThreadPool& bandAnalyzerPool()
-	{
-		static juce::ThreadPool pool { 2 };
-		return pool;
-	}
-
 	/// Crossover frequencies (Hz). Match DJAudioPlayer EQ-band centres.
 	constexpr double kLowCutoffHz  = 500.0;
 	constexpr double kHighCutoffHz = 5000.0;
@@ -22,13 +15,18 @@ namespace {
 
 	/**
 	 * Run a freshly-built BandData for `file` on the calling thread.
-	 * Returns an empty vector on failure.
+	 * Uses its own AudioFormatManager so it never shares mutable state across
+	 * worker threads (Plan 10, Step 1 / H41).
+	 * Returns an empty vector on failure or cancellation.
 	 */
-	BandData computeBands(const juce::File& file, juce::AudioFormatManager& formatManager)
+	BandData computeBands(const juce::File& file)
 	{
 		BandData out;
 
-		std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+		juce::AudioFormatManager localFormatManager;
+		localFormatManager.registerBasicFormats();
+
+		std::unique_ptr<juce::AudioFormatReader> reader(localFormatManager.createReaderFor(file));
 		if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
 			return out;
 
@@ -98,6 +96,10 @@ namespace {
 		juce::int64 readPos = 0;
 		while (readPos < totalSamples)
 		{
+			if (auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob())
+				if (job->shouldExit())
+					return {};
+
 			const juce::int64 remaining = totalSamples - readPos;
 			const int toRead = (remaining > (juce::int64)kReadBlockSize) ? kReadBlockSize : (int)remaining;
 			sourceBuf.clear();
@@ -215,6 +217,7 @@ void WaveformBandAnalyzer::analyzeAsync(juce::File file,
                                         juce::AudioFormatManager& formatManager,
                                         std::function<void(BandDataPtr)> onReady)
 {
+	juce::ignoreUnused(formatManager);
 	if (! onReady)
 		return;
 
@@ -224,7 +227,11 @@ void WaveformBandAnalyzer::analyzeAsync(juce::File file,
 		});
 	};
 
-	bandAnalyzerPool().addJob([file, fileHash, &formatManager, deliver = std::move(deliver)]() mutable {
+	BackgroundJobs::instance().bandAnalyzerPool().addJob([file, fileHash, deliver = std::move(deliver)]() mutable {
+		if (auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob())
+			if (job->shouldExit())
+				return;
+
 		// 1. Cache hit?
 		if (fileHash.isNotEmpty())
 		{
@@ -235,8 +242,12 @@ void WaveformBandAnalyzer::analyzeAsync(juce::File file,
 			}
 		}
 
-		// 2. Compute fresh.
-		BandData computed = computeBands(file, formatManager);
+		// 2. Compute fresh using a job-local AudioFormatManager.
+		BandData computed = computeBands(file);
+		if (auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob())
+			if (job->shouldExit())
+				return;
+
 		auto shared = std::make_shared<const BandData>(std::move(computed));
 
 		// 3. Persist to cache for next time (skip if hash unknown or empty result).

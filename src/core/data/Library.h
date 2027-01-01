@@ -130,9 +130,17 @@ public:
     virtual void ingestProgressChanged() = 0;
   };
 
+  /// Cancel in-flight background analysis, hashing, and ingest jobs quickly.
+  void cancelBackgroundJobs(int timeoutMs = 1000);
+
+  /// Stop debounce timer and synchronously persist any pending library edits.
+  void flushPendingSaveNow(int timeoutMs = 5000);
+
   //==============================================================================
 
 private:
+  juce::WeakReference<Library>::Master masterReference;
+  friend class juce::WeakReference<Library>;
   //==============================================================================
 
   /**
@@ -236,6 +244,14 @@ private:
   /// Data structure to hold playlist folders containing track objects
   std::vector<std::pair<juce::String, std::vector<track>>> trackFolders;
 
+  /// Permanent unique IDs parallel to trackFolders (Plan 10, M14).
+  std::vector<juce::String> folderIds;
+
+  /// Ensure folderIds has the same length as trackFolders and generate unique IDs/names.
+  static juce::String generateFolderId();
+  juce::String makeUniqueFolderName(const juce::String& baseName) const;
+  int findFolderIndexById(const juce::String& folderId) const;
+
   /// Selected index of the directoryComponent
   int selectedFolderIndex = -1;
 
@@ -276,6 +292,9 @@ private:
   /// Dedicated thread pool for off-thread folder ingestion (file scanning,
   /// duration probing, FileHasher hashing, cache lookups).
   juce::ThreadPool ingestPool { 2 };
+
+  /// Dedicated thread pool for background file hashing (replaces Thread::launch).
+  juce::ThreadPool hashPool { 1 };
 
   /// True while at least one ingest job is in-flight.
   std::atomic<bool> ingestActive { false };
@@ -355,8 +374,8 @@ private:
 
   /// Message-thread callback invoked by LibraryIngestJob to merge a batch
   /// of finished tracks into the model and refresh the UI.
-  void onIngestBatchReady(int targetFolderIndex,
-                          juce::String newFolderName,
+  void onIngestBatchReady(juce::String targetFolderId,
+                          juce::String targetFolderName,
                           std::vector<track> batch,
                           int processedCount,
                           int totalCount,

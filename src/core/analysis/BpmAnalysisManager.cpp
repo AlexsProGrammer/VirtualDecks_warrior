@@ -9,8 +9,14 @@ BpmAnalysisManager::BpmAnalysisManager(juce::AudioFormatManager& formatManager, 
 
 BpmAnalysisManager::~BpmAnalysisManager()
 {
-	priorityPool.removeAllJobs(true, 10000);
-	threadPool.removeAllJobs(true, 10000);
+	masterReference.clear();
+	cancelAll(1000);
+}
+
+void BpmAnalysisManager::cancelAll(int timeoutMs)
+{
+	priorityPool.removeAllJobs(true, timeoutMs);
+	threadPool.removeAllJobs(true, timeoutMs);
 }
 
 //==============================================================================
@@ -56,7 +62,7 @@ void BpmAnalysisManager::notifyListeners(const juce::String& fileHash, const Bpm
 
 BpmAnalysisManager::AnalysisJob::AnalysisJob(BpmAnalysisManager& owner, const juce::File& file, const juce::String& hash)
 	: juce::ThreadPoolJob("BPM-" + hash.substring(0, 8)),
-	  owner(owner),
+	  ownerRef(&owner),
 	  audioFile(file),
 	  fileHash(hash)
 {
@@ -64,6 +70,9 @@ BpmAnalysisManager::AnalysisJob::AnalysisJob(BpmAnalysisManager& owner, const ju
 
 juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 {
+	if (shouldExit())
+		return jobHasFinished;
+
 	// 1) Cache lookup (off-thread). If this analysis version already ran
 	//    (even when BPM was 0), fast-path notify and exit so tracks without a
 	//    clear beat are analysed only once.
@@ -78,10 +87,11 @@ juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 			res.confidence        = cached.detected.confidence;
 			res.gridOffsetSecs    = cached.detected.offsetSecs;
 			res.downbeatUncertain = cached.detected.downbeatUncertain;
-			auto* mgr = &owner;
+			auto weakMgr = ownerRef;
 			auto hash = fileHash;
-			juce::MessageManager::callAsync([mgr, hash, res]() {
-				mgr->notifyListeners(hash, res);
+			juce::MessageManager::callAsync([weakMgr, hash, res]() {
+				if (auto* mgr = weakMgr.get())
+					mgr->notifyListeners(hash, res);
 			});
 			return jobHasFinished;
 		}
@@ -138,12 +148,13 @@ juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 		data.resolveEffectiveBeatGrid();
 	});
 
-	// Notify on message thread - capture by value since the job
-	// is deleted by the pool after runJob() returns.
-	auto* mgr = &owner;
+	// Notify on message thread - capture WeakReference so destruction during
+	// shutdown never dereferences a dangling BpmAnalysisManager pointer.
+	auto weakMgr = ownerRef;
 	auto hash = fileHash;
-	juce::MessageManager::callAsync([mgr, hash, bpmResult]() {
-		mgr->notifyListeners(hash, bpmResult);
+	juce::MessageManager::callAsync([weakMgr, hash, bpmResult]() {
+		if (auto* mgr = weakMgr.get())
+			mgr->notifyListeners(hash, bpmResult);
 	});
 
 	return jobHasFinished;

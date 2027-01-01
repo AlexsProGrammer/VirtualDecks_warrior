@@ -62,7 +62,13 @@ public:
 	/** Notify listeners on the calling thread (should be message thread). */
 	void notifyListeners(const juce::String& fileHash, const BpmResult& result);
 
+	/** Cancel queued/running analysis jobs and wait up to timeoutMs. */
+	void cancelAll(int timeoutMs = 1000);
+
 private:
+	juce::WeakReference<BpmAnalysisManager>::Master masterReference;
+	friend class juce::WeakReference<BpmAnalysisManager>;
+
 	juce::AudioFormatManager& formatManager;
 	juce::ThreadPool threadPool;
 	juce::ThreadPool priorityPool { 1 };
@@ -77,7 +83,7 @@ private:
 		JobStatus runJob() override;
 
 	private:
-		BpmAnalysisManager& owner;
+		juce::WeakReference<BpmAnalysisManager> ownerRef;
 		juce::File audioFile;
 		juce::String fileHash;
 	};
