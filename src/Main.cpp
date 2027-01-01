@@ -19,7 +19,7 @@ public:
 
 	const juce::String getApplicationName() override { return ProjectInfo::projectName; }
 	const juce::String getApplicationVersion() override { return ProjectInfo::versionString; }
-	bool moreThanOneInstanceAllowed() override { return true; }
+	bool moreThanOneInstanceAllowed() override { return false; }
 
 	//==============================================================================
 	void initialise(const juce::String& commandLine) override
@@ -46,9 +46,9 @@ public:
 
 	void anotherInstanceStarted(const juce::String& commandLine) override
 	{
-		// When another instance of the app is launched while this one is running,
-		// this method is invoked, and the commandLine parameter tells you what
-		// the other instance's command-line arguments were.
+		juce::ignoreUnused(commandLine);
+		if (mainWindow != nullptr)
+			mainWindow->toFront(true);
 	}
 
 	//==============================================================================

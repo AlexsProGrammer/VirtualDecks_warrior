@@ -24,6 +24,13 @@ struct CuePoint {
 };
 
 struct TrackData {
+	/// Current BPM analysis version. Bump when the detector improves so old
+	/// tracks are re-analysed once without wiping user cues/loops.
+	static constexpr int kAnalysisVersion = 1;
+
+	/// Analysis version that produced detectedBpm (0 for legacy cache files).
+	int analysisVersion = 0;
+
 	/// Auto-detected BPM (0.0 if not yet analysed)
 	double detectedBpm = 0.0;
 

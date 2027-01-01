@@ -142,6 +142,15 @@ void MidiMapper::sendValueFeedback(MidiActionTarget target, int value)
 
 void MidiMapper::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message)
 {
+    juce::MessageManager::callAsync([self = weakSelf, message]
+    {
+        if (self != nullptr)
+            self->handleMessageOnUiThread(message);
+    });
+}
+
+void MidiMapper::handleMessageOnUiThread(const juce::MidiMessage& message)
+{
     const int channel = message.getChannel();
     const int number = message.isNoteOn() || message.isNoteOff()
         ? message.getNoteNumber()
@@ -171,12 +180,7 @@ void MidiMapper::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMes
     const bool isNoteRelease = messageType == 0 && !isNotePress;
 
     if (learnCallback && !isNoteRelease)
-    {
-        const auto callback = learnCallback;
-        juce::MessageManager::callAsync([callback, channel, messageType, number]() {
-            callback(channel, messageType, number);
-        });
-    }
+        learnCallback(channel, messageType, number);
 
     if (actionCallback == nullptr)
         return;

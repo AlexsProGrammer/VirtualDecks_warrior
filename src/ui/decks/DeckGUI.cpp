@@ -1644,7 +1644,8 @@ void DeckGUI::timerCallback() {
 	// queue and load the next entry. Heuristic: position has hit ~end and the
 	// transport stopped on its own. Keep modeIsPlaying = true so finishLoadDeck
 	// auto-plays the next track.
-	if (queueWidget != nullptr && !queueWidget->isEmpty() && modeIsPlaying) {
+	if (queueWidget != nullptr && !queueWidget->isEmpty() && modeIsPlaying
+	    && player->getLoadingState() != DJAudioPlayer::LoadingState::Loading) {
 		double pos = player->getPositionRelative();
 		if (pos >= 0.9995 && !player->isPlaying()) {
 			auto next = queueWidget->popFront();
@@ -1746,7 +1747,6 @@ void DeckGUI::finishLoadDeck() {
 		display->setBandData(nullptr); // clear stale colours; will be filled when analysis completes
 	}
 
-	player->setGain(1.0, true);
 	cueTargets.clear();
 
 	// Reset transport CUE point when a new track loads

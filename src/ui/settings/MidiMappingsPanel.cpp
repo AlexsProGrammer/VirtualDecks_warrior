@@ -501,8 +501,8 @@ juce::Component* MidiMappingsPanel::MappingTableModel::refreshComponentForCell(i
 		auto* combo = dynamic_cast<TypeComboBox*>(existingComponent);
 		if (combo == nullptr) {
 			combo = new TypeComboBox(owner);
-			combo->addItem("Note", 0);
-			combo->addItem("CC", 1);
+			combo->addItem("Note", 1);
+			combo->addItem("CC", 2);
 			combo->onChange = [combo]() {
 				if (combo == nullptr)
 					return;

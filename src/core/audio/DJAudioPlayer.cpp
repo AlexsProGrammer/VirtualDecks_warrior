@@ -62,8 +62,8 @@ void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 	// 1) Drain UI → audio commands first. Allocation- and lock-free.
 	drainCommands();
 
-	// 2) Pull audio through the filter chain + FX chain.
-	fxChain.getNextAudioBlock(bufferToFill);
+	// 2) Pull audio through the filter chain + FX chain, splitting around loop-out.
+	renderWithLoop(bufferToFill);
 	// 2b) Headphone cue tap: copy processed output into the ring buffer so
 	//     a separate device callback can read it without blocking this thread.
 	if (cueTapEnabled.load(std::memory_order_acquire))
@@ -118,6 +118,48 @@ void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 	                                                       std::memory_order_relaxed))
 	{}
 };
+
+void DJAudioPlayer::renderWithLoop(const juce::AudioSourceChannelInfo& info) noexcept
+{
+	constexpr double kMinLoopSecs = 0.005;
+	int done = 0;
+
+	while (done < info.numSamples)
+	{
+		int  n    = info.numSamples - done;
+		bool wrap = false;
+
+		const double in  = loopInSecs.load(std::memory_order_acquire);
+		const double out = loopOutSecs.load(std::memory_order_acquire);
+
+		if (loopActive.load(std::memory_order_acquire)
+		    && transportSource.isPlaying()
+		    && in >= 0.0 && out - in >= kMinLoopSecs)
+		{
+			const double secsPerSample = currentSpeedRatio.load(std::memory_order_acquire) / thisSampleRate;
+			const double remaining     = out - transportSource.getCurrentPosition();
+
+			// Only wrap when the playhead reaches loop-out from inside the loop.
+			// A jump to a point behind the loop keeps playing from there.
+			if (secsPerSample > 0.0 && remaining > -secsPerSample)
+			{
+				const double samplesToOut = std::ceil(juce::jmax(0.0, remaining) / secsPerSample);
+				if (samplesToOut <= (double) n)
+				{
+					n    = (int) samplesToOut;
+					wrap = true;
+				}
+			}
+		}
+
+		if (n > 0)
+			fxChain.getNextAudioBlock({ info.buffer, info.startSample + done, n });
+		done += n;
+
+		if (wrap)
+			transportSource.setPosition(in);
+	}
+}
 
 //==============================================================================
 
@@ -776,6 +818,8 @@ double DJAudioPlayer::getLoopOutRelative() const {
  */
 void DJAudioPlayer::setBeatGrid(const BeatGrid& grid) {
 	beatGrid = grid;
-	detectedBpm = grid.bpm;
+	if (! isPlausibleBpm(beatGrid.bpm))
+		beatGrid.bpm = 0.0;
+	detectedBpm = beatGrid.bpm;
 }
 

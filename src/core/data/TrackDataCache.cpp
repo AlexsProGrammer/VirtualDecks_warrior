@@ -38,8 +38,13 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 
 	if (parsed.isObject())
 	{
+		if (parsed.hasProperty("analysisVersion"))
+			data.analysisVersion = static_cast<int>(parsed["analysisVersion"]);
 		if (parsed.hasProperty("detectedBpm"))
-			data.detectedBpm = static_cast<double>(parsed["detectedBpm"]);
+		{
+			const double bpm = static_cast<double>(parsed["detectedBpm"]);
+			data.detectedBpm = isPlausibleBpm(bpm) ? bpm : 0.0;
+		}
 		if (parsed.hasProperty("confidence"))
 			data.confidence = static_cast<double>(parsed["confidence"]);
 
@@ -47,7 +52,10 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 		if (bg.isObject())
 		{
 			if (bg.hasProperty("bpm"))
-				data.beatGrid.bpm = static_cast<double>(bg["bpm"]);
+			{
+				const double bpm = static_cast<double>(bg["bpm"]);
+				data.beatGrid.bpm = isPlausibleBpm(bpm) ? bpm : 0.0;
+			}
 			if (bg.hasProperty("gridOffsetSecs"))
 				data.beatGrid.gridOffsetSecs = static_cast<double>(bg["gridOffsetSecs"]);
 			if (bg.hasProperty("isManualBpm"))
@@ -107,6 +115,7 @@ void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
 	gridObj->setProperty("isManualOffset", data.beatGrid.isManualOffset);
 
 	auto* obj = new juce::DynamicObject();
+	obj->setProperty("analysisVersion", data.analysisVersion);
 	obj->setProperty("detectedBpm", data.detectedBpm);
 	obj->setProperty("confidence", data.confidence);
 	obj->setProperty("beatGrid", juce::var(gridObj));

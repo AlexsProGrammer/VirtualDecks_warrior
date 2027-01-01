@@ -1,6 +1,13 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <cmath>
+
+/// Returns true for finite BPM values in the plausible musical range [20, 400].
+inline bool isPlausibleBpm(double bpm) noexcept
+{
+	return std::isfinite(bpm) && bpm >= 20.0 && bpm <= 400.0;
+}
 
 /**
  * Data structure representing a beat grid for a track.

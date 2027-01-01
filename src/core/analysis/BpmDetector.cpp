@@ -1,4 +1,5 @@
 #include "BpmDetector.h"
+#include "BeatGrid.h"
 #include <fileref.h>
 #include <tag.h>
 #include <tpropertymap.h>
@@ -306,7 +307,7 @@ double BpmDetector::readBpmFromMetadata(const juce::String& filePath)
 			// Use toDouble via std conversion to preserve fractional BPM
 			juce::String bpmStr(bpmList.front().toCString());
 			double bpm = bpmStr.getDoubleValue();
-			if (bpm > 0.0) return bpm;
+			if (isPlausibleBpm(bpm)) return bpm;
 		}
 	}
 	return 0.0;

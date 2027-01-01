@@ -1,5 +1,6 @@
 
 #include "../../utilities/UIConstants.h"
+#include "../../core/analysis/BeatGrid.h"
 #include "ZoomedWaveform.h"
 //==============================================================================
 
@@ -91,34 +92,32 @@ void ZoomedWaveform::paint(juce::Graphics& g)
 	}
 
 	// ── Beat grid lines ───────────────────────────────────────────────────────
-	if (beatGridBpm > 0.0)
+	if (isPlausibleBpm(beatGridBpm))
 	{
 		const double beatIntervalSecs = 60.0 / beatGridBpm;
-		double firstBeat = (beatIntervalSecs > 0.0)
-		    ? std::ceil((left - beatGridOffsetSecs) / beatIntervalSecs) * beatIntervalSecs + beatGridOffsetSecs
-		    : left;
-
-		int beatIndex = (beatIntervalSecs > 0.0)
-		    ? static_cast<int>(std::round((firstBeat - beatGridOffsetSecs) / beatIntervalSecs))
-		    : 0;
-
-		for (double beatTime = firstBeat; beatTime <= right; beatTime += beatIntervalSecs)
+		if (beatIntervalSecs > 0.0 && (right - left) / beatIntervalSecs <= 500.0)
 		{
-			const double xPos = juce::jmap(beatTime, left, right, 0.0, (double)W);
-			if (xPos >= 0 && xPos <= W)
+			double firstBeat = std::ceil((left - beatGridOffsetSecs) / beatIntervalSecs) * beatIntervalSecs + beatGridOffsetSecs;
+			int beatIndex = static_cast<int>(std::round((firstBeat - beatGridOffsetSecs) / beatIntervalSecs));
+
+			for (double beatTime = firstBeat; beatTime <= right; beatTime += beatIntervalSecs)
 			{
-				if (beatIndex % 4 == 0)
+				const double xPos = juce::jmap(beatTime, left, right, 0.0, (double)W);
+				if (xPos >= 0 && xPos <= W)
 				{
-					g.setColour(juce::Colours::white.withAlpha(0.5f));
-					g.drawLine((float)xPos, 0.0f, (float)xPos, (float)H, 1.5f);
+					if (beatIndex % 4 == 0)
+					{
+						g.setColour(juce::Colours::white.withAlpha(0.5f));
+						g.drawLine((float)xPos, 0.0f, (float)xPos, (float)H, 1.5f);
+					}
+					else
+					{
+						g.setColour(juce::Colours::white.withAlpha(0.2f));
+						g.drawLine((float)xPos, 0.0f, (float)xPos, (float)H, 1.0f);
+					}
 				}
-				else
-				{
-					g.setColour(juce::Colours::white.withAlpha(0.2f));
-					g.drawLine((float)xPos, 0.0f, (float)xPos, (float)H, 1.0f);
-				}
+				beatIndex++;
 			}
-			beatIndex++;
 		}
 	}
 

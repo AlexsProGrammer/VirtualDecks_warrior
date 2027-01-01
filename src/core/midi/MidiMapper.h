@@ -137,6 +137,8 @@ public:
     void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
 
 private:
+    void handleMessageOnUiThread(const juce::MidiMessage& message);
+
     std::unique_ptr<juce::MidiInput> midiInput;
     std::unique_ptr<juce::MidiOutput> midiOutput;
     std::vector<MidiMappingEntry> mappings;
@@ -144,6 +146,8 @@ private:
     std::function<void(MidiActionTarget, int, bool)> actionCallback;
     std::function<void(int channel, int messageType, int number)> learnCallback;
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE(MidiMapper)
+    juce::WeakReference<MidiMapper> weakSelf { this };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiMapper)
 };
 

@@ -706,13 +706,13 @@ void MainComponent::stopCuePreview(int deckIndex)
 
 void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool isPress)
 {
-	juce::MessageManager::callAsync([this, target, value, isPress]() {
-		const double normalized = juce::jlimit(0.0, 1.0, value / 127.0);
-		const double cross = juce::jlimit(-1.0, 1.0, value / 127.0 * 2.0 - 1.0);
-		const double filterValue = juce::jlimit(-20000.0, 20000.0, value / 127.0 * 40000.0 - 20000.0);
-		const double speedValue = juce::jlimit(0.5, 1.5, value / 127.0 * 1.0 + 0.5);
+	// Already dispatched onto the UI message thread by MidiMapper.
+	const double normalized = juce::jlimit(0.0, 1.0, value / 127.0);
+	const double cross = juce::jlimit(-1.0, 1.0, value / 127.0 * 2.0 - 1.0);
+	const double filterValue = juce::jlimit(-20000.0, 20000.0, value / 127.0 * 40000.0 - 20000.0);
+	const double speedValue = juce::jlimit(0.5, 1.5, value / 127.0 * 1.0 + 0.5);
 
-		switch (target)
+	switch (target)
 		{
 			case Midi::MidiActionTarget::Deck1_Play:
 				deckGUI1.triggerPlayStop();
@@ -917,11 +917,10 @@ void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool 
 			case Midi::MidiActionTarget::Deck2_SpeedRel:
 				audioEngine.getPlayer(1).setSpeed(speedValue);
 				break;
-			case Midi::MidiActionTarget::None:
-			default:
-				break;
-		}
-	});
+		case Midi::MidiActionTarget::None:
+		default:
+			break;
+	}
 }
 
 void MainComponent::timerCallback()
@@ -1084,17 +1083,9 @@ void MainComponent::mouseDown(const juce::MouseEvent& event)
 
 void MainComponent::sliderValueChanged(juce::Slider* slider) {
 	if (slider == &crossFader) {
-		double val;
-		if (slider->getValue() > 0) {
-			val = 1 - slider->getValue();
-			audioEngine.getPlayer(0).setGain(val, false);
-			audioEngine.getPlayer(1).setGain(1, false);
-		}
-		else if (slider->getValue() < 0) {
-			val = 1 + slider->getValue();
-			audioEngine.getPlayer(1).setGain(val, false);
-			audioEngine.getPlayer(0).setGain(1, false);
-		}
+		const double x = crossFader.getValue();
+		audioEngine.getPlayer(0).setGain(x > 0.0 ? 1.0 - x : 1.0, false);
+		audioEngine.getPlayer(1).setGain(x < 0.0 ? 1.0 + x : 1.0, false);
 	}
 	else if (slider == &vol1Slider) {
 		audioEngine.getPlayer(0).setGain(slider->getValue());
@@ -1120,12 +1111,8 @@ void MainComponent::sliderValueChanged(juce::Slider* slider) {
  *
  */
 bool MainComponent::keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) {
-	DBG(key.getKeyCode());
-	if (key.getKeyCode() == 68) {
-		DBG("Delete Match");
-		library.deleteItem();
-	}
-	return true;
+	juce::ignoreUnused(key, originatingComponent);
+	return false;
 };
 
 //==============================================================================

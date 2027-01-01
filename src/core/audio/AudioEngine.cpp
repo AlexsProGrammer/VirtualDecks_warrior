@@ -99,8 +99,9 @@ AudioEngine::AudioEngine(juce::AudioFormatManager& shared)
 	, player2(shared)
 {
 	loadFormatManager.registerBasicFormats();
-	// Register players with the mixer exactly once. Adding them inside
-	// prepareToPlay would duplicate registrations on device re-open.
+	// Register players with the mixer once for the lifetime of the engine.
+	// They are intentionally kept registered across releaseResources()/prepareToPlay()
+	// cycles so device changes do not silence the app.
 	mixerSource.addInputSource(&player1, false);
 	mixerSource.addInputSource(&player2, false);
 }
@@ -141,7 +142,6 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferTo
 
 void AudioEngine::releaseResources()
 {
-	mixerSource.removeAllInputs();
 	mixerSource.releaseResources();
 	player1.releaseResources();
 	player2.releaseResources();
@@ -165,6 +165,8 @@ const DJAudioPlayer& AudioEngine::getPlayer(int deckIndex) const noexcept
 void AudioEngine::setCueDeck(int deckIndex) noexcept
 {
 	const int old = cueDeckIndex.exchange(deckIndex, std::memory_order_acq_rel);
+	if (old == deckIndex)
+		return;
 	
 	// Disable cue tap and unmute master on the old deck (if any).
 	if (old == 0 || old == 1)
@@ -174,7 +176,7 @@ void AudioEngine::setCueDeck(int deckIndex) noexcept
 	}
 	
 	// Enable cue tap and mute master on the new deck.
-	if ((deckIndex == 0 || deckIndex == 1) && deckIndex != old)
+	if (deckIndex == 0 || deckIndex == 1)
 	{
 		getPlayer(deckIndex).enableCueTap(true);
 		getPlayer(deckIndex).setMasterMuted(true);

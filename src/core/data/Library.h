@@ -47,16 +47,8 @@ public:
    */
   bool selectionIsValid();
 
-  /**
-   * @return selected track object
-   */
+  /// @return selected track object
   track getSelectedTrack();
-
-  /**
-   * Removes a pair element from trackFolders, or a track object from the
-   * selected pair's vector
-   */
-  void deleteItem();
 
   //==============================================================================
 
@@ -380,7 +372,8 @@ private:
   juce::ValueTree buildPersistenceTree() const;
 
   /// Background-thread helper that serialises a ValueTree to disk.
-  static void persistTreeToDisk(juce::ValueTree tree, juce::String filePath);
+  /// Returns true on success.
+  static bool persistTreeToDisk(juce::ValueTree tree, juce::String filePath);
 
   /// Build the tree on the message thread and dispatch the actual write
   /// onto the savePool. Called by the debounce timer when quiet.

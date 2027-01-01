@@ -442,4 +442,7 @@ public:
 
 	/// Ring buffer that holds the tapped stereo audio. Allocated once.
 	juce::AudioBuffer<float> cueBuffer { 2, kCueFifoSize };
+
+private:
+	void renderWithLoop(const juce::AudioSourceChannelInfo& info) noexcept;
 };

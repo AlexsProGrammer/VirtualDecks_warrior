@@ -7,7 +7,7 @@
 **Professional dual-deck DJ application built with C++17 and the JUCE framework.**
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.9.6-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.9.7-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square&logo=c%2B%2B&logoColor=white" alt="C++17" />
   <img src="https://img.shields.io/static/v1?style=flat-square&message=JUCE&color=222222&logo=JUCE&logoColor=8DC63F&label=" alt="JUCE" />
   <img src="https://img.shields.io/badge/build-CMake%203.25%2B-064F8C?style=flat-square&logo=cmake&logoColor=white" alt="CMake" />
@@ -258,7 +258,7 @@ All UI-to-audio communication passes through `AudioCommandFifo<256>` - a trivial
 
 ```
 .
-├── CMakeLists.txt              - root build config (v0.9.6, FetchContent deps)
+├── CMakeLists.txt              - root build config (v0.9.7, FetchContent deps)
 ├── assets/                     - SVG icons, PNG logo, default font, effects.json
 └── src/
     ├── Main.cpp                - application entry point

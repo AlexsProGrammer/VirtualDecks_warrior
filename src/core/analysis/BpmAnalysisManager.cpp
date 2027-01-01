@@ -59,19 +59,23 @@ BpmAnalysisManager::AnalysisJob::AnalysisJob(BpmAnalysisManager& owner, const ju
 
 juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 {
-	// 1) Cache lookup (off-thread now). If a previous analysis already
-	//    stored a valid BPM, fast-path notify and exit.
+	// 1) Cache lookup (off-thread now). If this analysis version already ran
+	//    (even when BPM was 0), fast-path notify and exit so tracks without a
+	//    clear beat are analysed only once.
 	if (TrackDataCache::exists(fileHash))
 	{
 		TrackData cached = TrackDataCache::load(fileHash);
-		if (cached.detectedBpm > 0.0)
+		if (cached.analysisVersion >= TrackData::kAnalysisVersion)
 		{
-			double bpm = cached.detectedBpm;
-			auto* mgr = &owner;
-			auto hash = fileHash;
-			juce::MessageManager::callAsync([mgr, hash, bpm]() {
-				mgr->notifyListeners(hash, bpm);
-			});
+			if (cached.detectedBpm > 0.0)
+			{
+				double bpm = cached.detectedBpm;
+				auto* mgr = &owner;
+				auto hash = fileHash;
+				juce::MessageManager::callAsync([mgr, hash, bpm]() {
+					mgr->notifyListeners(hash, bpm);
+				});
+			}
 			return jobHasFinished;
 		}
 	}
@@ -83,11 +87,14 @@ juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 	double metadataBpm = BpmDetector::readBpmFromMetadata(audioFile.getFullPathName());
 	if (metadataBpm > 0.0)
 	{
-		TrackData data;
-		data.detectedBpm = metadataBpm;
-		data.confidence = 1.0;
-		data.beatGrid.bpm = metadataBpm;
-		TrackDataCache::save(fileHash, data);
+		TrackDataCache::updateAsync(fileHash, [metadataBpm](TrackData& data)
+		{
+			data.detectedBpm     = metadataBpm;
+			data.confidence      = 1.0;
+			data.analysisVersion = TrackData::kAnalysisVersion;
+			if (! data.beatGrid.isManualBpm)
+				data.beatGrid.bpm = metadataBpm;
+		});
 
 		auto* mgr = &owner;
 		auto hash = fileHash;
@@ -118,12 +125,17 @@ juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 	BpmResult bpmResult = BpmDetector::analyze(reader.get());
 	DBG("BpmAnalysisManager::AnalysisJob - result bpm=" + juce::String(bpmResult.bpm) + " confidence=" + juce::String(bpmResult.confidence) + " for: " + audioFile.getFileName());
 
-	// Save to cache
-	TrackData data;
-	data.detectedBpm = bpmResult.bpm;
-	data.confidence = bpmResult.confidence;
-	data.beatGrid.bpm = bpmResult.bpm;
-	TrackDataCache::save(fileHash, data);
+	// Merge into cache without wiping hot cues, loops, or manual BPM overrides.
+	const double bpm        = bpmResult.bpm;
+	const double confidence = bpmResult.confidence;
+	TrackDataCache::updateAsync(fileHash, [bpm, confidence](TrackData& data)
+	{
+		data.detectedBpm     = bpm;
+		data.confidence      = confidence;
+		data.analysisVersion = TrackData::kAnalysisVersion;
+		if (! data.beatGrid.isManualBpm)
+			data.beatGrid.bpm = bpm;
+	});
 
 	// Notify on message thread - capture by value since the job
 	// is deleted by the pool after runJob() returns.

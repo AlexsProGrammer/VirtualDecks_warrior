@@ -25,33 +25,69 @@ Library::Library(juce::AudioFormatManager &_formatManager)
   if (!file.getParentDirectory().exists()) {
     file.getParentDirectory().createDirectory();
   }
-  if (!file.existsAsFile()) {
-    DBG("FILE DONT EXIST");
-    DBG((file.create().wasOk() ? "Creation Success" : "Creation Failed"));
+  auto loadFoldersFromTree = [this](const juce::ValueTree& tree) {
+    for (auto i = 0; i < tree.getNumChildren(); ++i) {
+      std::pair<juce::String, std::vector<track>> folder;
+      folder.first = tree.getChild(i).getProperty("name");
+      for (auto j = 0; j < tree.getChild(i).getNumChildren(); ++j) {
+        auto song = tree.getChild(i).getChild(j);
+        track refSong{song.getProperty("title"), song.getProperty("length"),
+                      juce::URL(song.getProperty("url").toString()),
+                      song.getProperty("identity")};
+        // Read fileHash and bpm if present (new fields)
+        if (song.hasProperty("fileHash"))
+          refSong.fileHash = song.getProperty("fileHash").toString();
+        if (song.hasProperty("bpm")) {
+          const double loadedBpm = static_cast<double>(song.getProperty("bpm"));
+          refSong.bpm = isPlausibleBpm(loadedBpm) ? loadedBpm : 0.0;
+        }
+        folder.second.push_back(refSong);
+      }
+      trackFolders.push_back(folder);
+    }
+  };
+
+  auto tryReadValidTree = [](const juce::File& f, juce::ValueTree& outTree) -> bool {
+    if (!f.existsAsFile() || f.getSize() <= 0)
+      return false;
+    juce::FileInputStream in(f);
+    if (!in.openedOk())
+      return false;
+    outTree = juce::ValueTree::readFromStream(in);
+    return outTree.isValid() && outTree.hasType("main");
+  };
+
+  if (!file.existsAsFile() || file.getSize() == 0) {
+    DBG("FILE DONT EXIST OR EMPTY (first start)");
     std::pair<juce::String, std::vector<track>> folder;
     folder.first = "Main";
     trackFolders.push_back(folder);
   } else {
     DBG("FILE EXIST");
-    juce::FileInputStream in(file);
-    if (in.openedOk()) {
-      auto newValueTree = juce::ValueTree::readFromStream(in);
-      for (auto i = 0; i < newValueTree.getNumChildren(); ++i) {
-        std::pair<juce::String, std::vector<track>> folder;
-        folder.first = newValueTree.getChild(i).getProperty("name");
-        for (auto j = 0; j < newValueTree.getChild(i).getNumChildren(); ++j) {
-          auto song = newValueTree.getChild(i).getChild(j);
-          track refSong{song.getProperty("title"), song.getProperty("length"),
-                        juce::URL(song.getProperty("url").toString()),
-                        song.getProperty("identity")};
-          // Read fileHash and bpm if present (new fields)
-          if (song.hasProperty("fileHash"))
-            refSong.fileHash = song.getProperty("fileHash").toString();
-          if (song.hasProperty("bpm"))
-            refSong.bpm = static_cast<double>(song.getProperty("bpm"));
-          folder.second.push_back(refSong);
-        }
-        trackFolders.push_back(folder);
+    juce::ValueTree newValueTree;
+    if (tryReadValidTree(file, newValueTree)) {
+      loadFoldersFromTree(newValueTree);
+    } else {
+      juce::File bakFile = file.getSiblingFile(file.getFileName() + ".bak");
+      juce::ValueTree bakTree;
+      if (tryReadValidTree(bakFile, bakTree)) {
+        loadFoldersFromTree(bakTree);
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::MessageBoxIconType::WarningIcon,
+            "Library Restored",
+            "Resource.xml could not be read and was restored from the backup file ("
+                + bakFile.getFileName() + ").");
+      } else {
+        const juce::String timestamp =
+            juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S");
+        juce::File damagedFile =
+            file.getSiblingFile("Resource.damaged-" + timestamp + ".xml");
+        file.moveFileTo(damagedFile);
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::MessageBoxIconType::WarningIcon,
+            "Library Corrupted",
+            "Resource.xml could not be read and no valid backup was found. "
+            "The damaged file was moved to " + damagedFile.getFileName() + ".");
       }
     }
   }
@@ -176,13 +212,12 @@ Library::~Library() {
   // Wait for any pending background save to flush.
   savePool.removeAllJobs(true, 5000);
 
-  // Final synchronous save so the latest state hits disk.
-  juce::File file(filePath);
-  file.deleteFile();
-  file.create();
+  // Final synchronous save so the latest state hits disk safely.
   juce::ValueTree tree = buildPersistenceTree();
-  Library::persistTreeToDisk(tree, filePath);
-  DBG("FILE SAVED (shutdown)");
+  if (!Library::persistTreeToDisk(tree, filePath))
+    DBG("Library::~Library - failed to save " + filePath);
+  else
+    DBG("FILE SAVED (shutdown)");
 }
 
 //==============================================================================
@@ -211,44 +246,6 @@ bool Library::selectionIsValid() {
  *
  */
 track Library::getSelectedTrack() { return playlist.getSelectedTrack(); };
-
-/**
- * Implementation of deleteItem method for Library
- *
- * Check if only folder is selected or both folder and track is selected.
- * In the former case, the entire folder element is erased off the trackFolders
- * data structure. In the latter case, the track element is erased off the
- * selected folder in trackFolders. Identity hash strings of tracks are compared
- * to confirm the track to be deleted.
- *
- */
-void Library::deleteItem() {
-  if (selectedFolderIndex >= 0 && selectedFolderIndex < trackFolders.size()) {
-    if (playlist.trackIsSelected()) {
-      auto &selectedPlaylist = trackFolders[selectedFolderIndex].second;
-      auto selectedTrack = -1;
-      for (auto i = 0; i < selectedPlaylist.size(); ++i) {
-        if (selectedPlaylist[i].identity == getSelectedTrack().identity) {
-          DBG("True delete match");
-          selectedTrack = i;
-          break;
-        }
-      }
-      if (selectedTrack > -1) {
-        selectedPlaylist.erase(selectedPlaylist.begin() + selectedTrack);
-      }
-      playlist.setTrackTitles(trackFolders[selectedFolderIndex].second);
-    } else {
-      if (trackFolders.size() > 1) {
-        trackFolders.erase(trackFolders.begin() + selectedFolderIndex);
-        selectedFolderIndex = 0;
-        playlist.setTrackTitles(trackFolders[selectedFolderIndex].second);
-        directoryComponent.selectRow(selectedFolderIndex);
-      }
-      directoryComponent.updateContent();
-    }
-  }
-};
 
 //==============================================================================
 
@@ -1069,21 +1066,27 @@ juce::ValueTree Library::buildPersistenceTree() const
 	return main;
 }
 
-void Library::persistTreeToDisk(juce::ValueTree tree, juce::String filePath)
+bool Library::persistTreeToDisk(juce::ValueTree tree, juce::String filePath)
 {
 	juce::File file(filePath);
 	juce::TemporaryFile temp(file);
 	{
 		juce::FileOutputStream out(temp.getFile());
-		if (out.openedOk())
-		{
-			out.setPosition(0);
-			out.truncate();
-			tree.writeToStream(out);
-		}
+		if (! out.openedOk())
+			return false;
+		tree.writeToStream(out);
+		out.flush();
+		if (out.getStatus().failed())
+			return false;
 	}
-	if (! temp.overwriteTargetFileWithTemporary())
+
+	if (file.getSize() > 0)
+		file.copyFileTo(file.getSiblingFile(file.getFileName() + ".bak"));
+
+	const bool ok = temp.overwriteTargetFileWithTemporary();
+	if (! ok)
 		DBG("Library::persistTreeToDisk - failed to overwrite " + filePath);
+	return ok;
 }
 
 //==============================================================================
