@@ -48,6 +48,7 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 		if (parsed.hasProperty("confidence"))
 			data.confidence = static_cast<double>(parsed["confidence"]);
 
+		// Legacy beatGrid fields
 		juce::var bg = parsed["beatGrid"];
 		if (bg.isObject())
 		{
@@ -63,6 +64,72 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 			if (bg.hasProperty("isManualOffset"))
 				data.beatGrid.isManualOffset = static_cast<bool>(bg["isManualOffset"]);
 		}
+
+		// Plan 08 (H20): separated detected/manual objects with legacy migration.
+		juce::var detVar = parsed["detected"];
+		if (detVar.isObject())
+		{
+			if (detVar.hasProperty("bpm"))
+			{
+				const double bpm = static_cast<double>(detVar["bpm"]);
+				data.detected.bpm = isPlausibleBpm(bpm) ? bpm : 0.0;
+			}
+			if (detVar.hasProperty("offsetSecs"))
+				data.detected.offsetSecs = static_cast<double>(detVar["offsetSecs"]);
+			if (detVar.hasProperty("altBpm"))
+			{
+				const double alt = static_cast<double>(detVar["altBpm"]);
+				data.detected.altBpm = isPlausibleBpm(alt) ? alt : 0.0;
+			}
+			if (detVar.hasProperty("confidence"))
+				data.detected.confidence = static_cast<double>(detVar["confidence"]);
+			if (detVar.hasProperty("version"))
+				data.detected.version = static_cast<int>(detVar["version"]);
+			if (detVar.hasProperty("downbeatUncertain"))
+				data.detected.downbeatUncertain = static_cast<bool>(detVar["downbeatUncertain"]);
+		}
+		else
+		{
+			data.detected.bpm        = data.detectedBpm;
+			data.detected.offsetSecs = data.beatGrid.isManualOffset ? 0.0 : data.beatGrid.gridOffsetSecs;
+			data.detected.confidence = data.confidence;
+			data.detected.version    = data.analysisVersion;
+		}
+
+		juce::var manVar = parsed["manual"];
+		if (manVar.isObject())
+		{
+			if (manVar.hasProperty("bpm"))
+			{
+				const double bpm = static_cast<double>(manVar["bpm"]);
+				if (isPlausibleBpm(bpm))
+				{
+					data.manual.hasBpm = true;
+					data.manual.bpm    = bpm;
+				}
+			}
+			if (manVar.hasProperty("offsetSecs"))
+			{
+				data.manual.hasOffset  = true;
+				data.manual.offsetSecs = static_cast<double>(manVar["offsetSecs"]);
+			}
+		}
+		else
+		{
+			// Migrate old files: preserve manual flags as manual overrides.
+			if (data.beatGrid.isManualBpm && isPlausibleBpm(data.beatGrid.bpm))
+			{
+				data.manual.hasBpm = true;
+				data.manual.bpm    = data.beatGrid.bpm;
+			}
+			if (data.beatGrid.isManualOffset)
+			{
+				data.manual.hasOffset  = true;
+				data.manual.offsetSecs = data.beatGrid.gridOffsetSecs;
+			}
+		}
+
+		data.resolveEffectiveBeatGrid();
 
 		juce::var hotCuesVar = parsed["hotCues"];
 		if (hotCuesVar.isArray())
@@ -115,16 +182,38 @@ void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
 	if (!dir.isDirectory())
 		dir.createDirectory();
 
+	TrackData resolved = data;
+	resolved.resolveEffectiveBeatGrid();
+
 	auto* gridObj = new juce::DynamicObject();
-	gridObj->setProperty("bpm", data.beatGrid.bpm);
-	gridObj->setProperty("gridOffsetSecs", data.beatGrid.gridOffsetSecs);
-	gridObj->setProperty("isManualBpm", data.beatGrid.isManualBpm);
-	gridObj->setProperty("isManualOffset", data.beatGrid.isManualOffset);
+	gridObj->setProperty("bpm", resolved.beatGrid.bpm);
+	gridObj->setProperty("gridOffsetSecs", resolved.beatGrid.gridOffsetSecs);
+	gridObj->setProperty("isManualBpm", resolved.beatGrid.isManualBpm);
+	gridObj->setProperty("isManualOffset", resolved.beatGrid.isManualOffset);
+	gridObj->setProperty("downbeatUncertain", resolved.beatGrid.downbeatUncertain);
+
+	auto* detObj = new juce::DynamicObject();
+	detObj->setProperty("bpm", resolved.detected.bpm);
+	detObj->setProperty("offsetSecs", resolved.detected.offsetSecs);
+	detObj->setProperty("altBpm", resolved.detected.altBpm);
+	detObj->setProperty("confidence", resolved.detected.confidence);
+	detObj->setProperty("version", resolved.detected.version);
+	detObj->setProperty("downbeatUncertain", resolved.detected.downbeatUncertain);
 
 	auto* obj = new juce::DynamicObject();
-	obj->setProperty("analysisVersion", data.analysisVersion);
-	obj->setProperty("detectedBpm", data.detectedBpm);
-	obj->setProperty("confidence", data.confidence);
+	obj->setProperty("analysisVersion", resolved.detected.version);
+	obj->setProperty("detectedBpm", resolved.detected.bpm);
+	obj->setProperty("confidence", resolved.detected.confidence);
+	obj->setProperty("detected", juce::var(detObj));
+	if (resolved.manual.hasAny())
+	{
+		auto* manObj = new juce::DynamicObject();
+		if (resolved.manual.hasBpm)
+			manObj->setProperty("bpm", resolved.manual.bpm);
+		if (resolved.manual.hasOffset)
+			manObj->setProperty("offsetSecs", resolved.manual.offsetSecs);
+		obj->setProperty("manual", juce::var(manObj));
+	}
 	obj->setProperty("beatGrid", juce::var(gridObj));
 
 	juce::Array<juce::var> hotCueArray;

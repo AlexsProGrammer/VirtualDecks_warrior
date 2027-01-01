@@ -25,9 +25,9 @@ public:
 		 * Called when BPM analysis completes for a track.
 		 *
 		 * @param fileHash The content hash of the analysed file
-		 * @param bpm The detected BPM (0.0 if detection failed)
+		 * @param result   The full analysis result (bpm == 0.0 if no steady beat)
 		 */
-		virtual void bpmAnalysisComplete(const juce::String& fileHash, double bpm) = 0;
+		virtual void bpmAnalysisComplete(const juce::String& fileHash, const BpmResult& result) = 0;
 	};
 
 	/**
@@ -44,13 +44,14 @@ public:
 	/**
 	 * Queue a track for background BPM analysis.
 	 *
-	 * If cached data already exists for this hash (and BPM > 0, non-manual),
-	 * the listener is notified immediately without re-analysing.
+	 * If cached data already exists for this analysis version, the listener is
+	 * notified immediately without re-analysing.
 	 *
-	 * @param audioFile The audio file to analyse
-	 * @param fileHash The content hash of the file
+	 * @param audioFile    The audio file to analyse
+	 * @param fileHash     The content hash of the file
+	 * @param highPriority True for tracks loaded onto a deck (runs ahead of imports)
 	 */
-	void analyzeTrack(const juce::File& audioFile, const juce::String& fileHash);
+	void analyzeTrack(const juce::File& audioFile, const juce::String& fileHash, bool highPriority = false);
 
 	/** Add a listener for analysis completion events. */
 	void addListener(Listener* listener);
@@ -59,11 +60,12 @@ public:
 	void removeListener(Listener* listener);
 
 	/** Notify listeners on the calling thread (should be message thread). */
-	void notifyListeners(const juce::String& fileHash, double bpm);
+	void notifyListeners(const juce::String& fileHash, const BpmResult& result);
 
 private:
 	juce::AudioFormatManager& formatManager;
 	juce::ThreadPool threadPool;
+	juce::ThreadPool priorityPool { 1 };
 	juce::ListenerList<Listener> listeners;
 
 	/**

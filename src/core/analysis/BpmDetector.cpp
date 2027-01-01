@@ -6,287 +6,481 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
-#include <random>
+#include <vector>
 
-//==============================================================================
-
-/**
- * Correct a BPM into the 70-200 range via octave halving/doubling.
- */
-double BpmDetector::octaveCorrect(double bpm)
+namespace
 {
-	if (bpm <= 0.0) return 0.0;
-	while (bpm > 200.0) bpm *= 0.5;
-	while (bpm < 70.0)  bpm *= 2.0;
-	return bpm;
-}
+	constexpr double kTargetRate   = 11025.0;
+	constexpr int    kFftOrder     = 8;               // 256 samples (~23.2 ms at 11.025 kHz)
+	constexpr int    kFftSize      = 1 << kFftOrder;
+	constexpr int    kHopSize      = 64;              // ~5.8 ms hop at 11.025 kHz
+	constexpr double kMinBpm       = 60.0;
+	constexpr double kMaxBpm       = 200.0;
+	constexpr double kMinTrackSecs = 4.0;
+	constexpr double kSilenceRms   = 1.0e-4;
+	constexpr int    kPhaseBins    = 128;
 
-//==============================================================================
-// Algorithm 1: Bass energy onset + IOI histogram
-//==============================================================================
-
-double BpmDetector::detectBassOnset(const float* samples, int numSamples, double sampleRate)
-{
-	if (numSamples < static_cast<int>(sampleRate * 2.0))
-		return 0.0;
-
-	// Simple 2nd-order bandpass filter for 60-200 Hz (bass range)
-	double centreFreq = 120.0;
-	double bandwidth = 140.0; // Hz
-	double Q = centreFreq / bandwidth;
-	double w0 = 2.0 * juce::MathConstants<double>::pi * centreFreq / sampleRate;
-	double alpha = std::sin(w0) / (2.0 * Q);
-
-	double b0 = alpha;
-	double b1 = 0.0;
-	double b2 = -alpha;
-	double a0 = 1.0 + alpha;
-	double a1 = -2.0 * std::cos(w0);
-	double a2 = 1.0 - alpha;
-
-	// Normalise
-	b0 /= a0; b1 /= a0; b2 /= a0;
-	a1 /= a0; a2 /= a0;
-
-	// Filter the audio
-	std::vector<float> filtered(static_cast<size_t>(numSamples));
-	double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-	for (int i = 0; i < numSamples; ++i)
+	// Gentle prior slightly favouring typical 90-180 BPM tempos.
+	double tempoPrior(double bpm) noexcept
 	{
-		double x = static_cast<double>(samples[i]);
-		double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-		filtered[static_cast<size_t>(i)] = static_cast<float>(y);
-		x2 = x1; x1 = x; y2 = y1; y1 = y;
+		if (bpm <= 0.0)
+			return 0.0;
+		const double oct = std::log2(bpm / 128.0);
+		double p = 0.85 + 0.15 * std::exp(-0.5 * (oct / 0.55) * (oct / 0.55));
+		if (bpm < 90.0)
+			p *= 0.94;
+		else if (bpm > 180.0)
+			p *= 0.92;
+		return p;
 	}
 
-	// Compute energy per ~10ms frame
-	int frameSize = static_cast<int>(sampleRate * 0.01);
-	if (frameSize < 1) frameSize = 1;
-	int numFrames = numSamples / frameSize;
-	if (numFrames < 10) return 0.0;
-
-	std::vector<double> energy(static_cast<size_t>(numFrames));
-	for (int f = 0; f < numFrames; ++f)
+	struct OnsetCurves
 	{
+		std::vector<float> fullFlux;
+		std::vector<float> lowFlux;
+		std::vector<float> combined;
+		std::vector<float> lowEnergy;
+		std::vector<float> fullEnergy;
+		double envRate = kTargetRate / static_cast<double>(kHopSize);
+		double rms = 0.0;
+	};
+
+	// Subtract running mean and half-wave rectify to whiten compressed audio.
+	void adaptiveMeanSubtract(std::vector<float>& curve, int halfWindow)
+	{
+		const int n = static_cast<int>(curve.size());
+		if (n == 0 || halfWindow <= 0)
+			return;
+
+		std::vector<double> prefix(static_cast<size_t>(n + 1), 0.0);
+		for (int i = 0; i < n; ++i)
+			prefix[static_cast<size_t>(i + 1)] = prefix[static_cast<size_t>(i)] + curve[static_cast<size_t>(i)];
+
+		for (int i = 0; i < n; ++i)
+		{
+			const int lo = std::max(0, i - halfWindow);
+			const int hi = std::min(n, i + halfWindow + 1);
+			const double mean = (prefix[static_cast<size_t>(hi)] - prefix[static_cast<size_t>(lo)])
+			                  / static_cast<double>(hi - lo);
+			const float v = curve[static_cast<size_t>(i)] - static_cast<float>(mean);
+			curve[static_cast<size_t>(i)] = (v > 0.0f) ? v : 0.0f;
+		}
+	}
+
+	OnsetCurves computeOnsetCurves(const std::vector<float>& monoDownsampled, double rate)
+	{
+		OnsetCurves out;
+		out.envRate = rate / static_cast<double>(kHopSize);
+
+		const int numSamples = static_cast<int>(monoDownsampled.size());
+		if (numSamples < kFftSize + kHopSize)
+			return out;
+
+		// Overall RMS check
+		double sqSum = 0.0;
+		for (float s : monoDownsampled)
+			sqSum += static_cast<double>(s) * static_cast<double>(s);
+		out.rms = std::sqrt(sqSum / static_cast<double>(numSamples));
+		if (out.rms < kSilenceRms)
+			return out;
+
+		const int numFrames = 1 + (numSamples - kFftSize) / kHopSize;
+		out.fullFlux.assign(static_cast<size_t>(numFrames), 0.0f);
+		out.lowFlux.assign(static_cast<size_t>(numFrames), 0.0f);
+		out.combined.assign(static_cast<size_t>(numFrames), 0.0f);
+		out.lowEnergy.assign(static_cast<size_t>(numFrames), 0.0f);
+		out.fullEnergy.assign(static_cast<size_t>(numFrames), 0.0f);
+
+		std::vector<float> window(static_cast<size_t>(kFftSize));
+		for (int i = 0; i < kFftSize; ++i)
+		{
+			window[static_cast<size_t>(i)] = static_cast<float>(
+				0.5 * (1.0 - std::cos(2.0 * juce::MathConstants<double>::pi * i / (kFftSize - 1))));
+		}
+
+		juce::dsp::FFT fft(kFftOrder);
+		std::vector<float> fftBuf(static_cast<size_t>(kFftSize * 2), 0.0f);
+
+		const int numBins = kFftSize / 2;
+		// Low band (~40 Hz - 200 Hz)
+		const double binHz = rate / static_cast<double>(kFftSize);
+		const int lowStart = std::max(1, static_cast<int>(std::floor(40.0 / binHz)));
+		const int lowEnd   = std::min(numBins - 1, static_cast<int>(std::ceil(220.0 / binHz)));
+
+		std::vector<float> prevLogMag(static_cast<size_t>(numBins), 0.0f);
+		constexpr float kLogScale = 10.0f;
+
+		for (int f = 0; f < numFrames; ++f)
+		{
+			const int start = f * kHopSize;
+			std::fill(fftBuf.begin(), fftBuf.end(), 0.0f);
+			for (int i = 0; i < kFftSize; ++i)
+				fftBuf[static_cast<size_t>(i)] = monoDownsampled[static_cast<size_t>(start + i)] * window[static_cast<size_t>(i)];
+
+			fft.performRealOnlyForwardTransform(fftBuf.data(), true);
+
+			float fullF = 0.0f;
+			float lowF  = 0.0f;
+			float fullE = 0.0f;
+			float lowE  = 0.0f;
+
+			for (int b = 1; b < numBins; ++b)
+			{
+				const float re = fftBuf[static_cast<size_t>(2 * b)];
+				const float im = fftBuf[static_cast<size_t>(2 * b + 1)];
+				const float mag = std::sqrt(re * re + im * im);
+				const float logMag = std::log1p(kLogScale * mag);
+				const float diff = logMag - prevLogMag[static_cast<size_t>(b)];
+				prevLogMag[static_cast<size_t>(b)] = logMag;
+
+				const float e = mag * mag;
+				fullE += e;
+				if (diff > 0.0f)
+					fullF += diff;
+
+				if (b >= lowStart && b <= lowEnd)
+				{
+					lowE += e;
+					if (diff > 0.0f)
+						lowF += diff;
+				}
+			}
+
+			out.fullFlux[static_cast<size_t>(f)]   = fullF;
+			out.lowFlux[static_cast<size_t>(f)]    = lowF;
+			out.fullEnergy[static_cast<size_t>(f)] = fullE;
+			out.lowEnergy[static_cast<size_t>(f)]  = lowE;
+		}
+
+		// Keep raw copies for phase/downbeat scoring; build whitened curve for tempo search.
+		std::vector<float> whitenedFull = out.fullFlux;
+		std::vector<float> whitenedLow  = out.lowFlux;
+		const int halfWin = static_cast<int>(std::round(0.25 * out.envRate));
+		adaptiveMeanSubtract(whitenedFull, halfWin);
+		adaptiveMeanSubtract(whitenedLow, halfWin);
+
+		// Normalize scales so low and full contribute meaningfully.
+		auto rmsOf = [](const std::vector<float>& v) {
+			double s = 0.0;
+			for (float x : v) s += static_cast<double>(x) * static_cast<double>(x);
+			return v.empty() ? 0.0 : std::sqrt(s / static_cast<double>(v.size()));
+		};
+		const double rFull = rmsOf(whitenedFull);
+		const double rLow  = rmsOf(whitenedLow);
+
+		if (rFull > 1e-6)
+		{
+			const float inv = static_cast<float>(1.0 / rFull);
+			for (float& x : whitenedFull) x *= inv;
+		}
+		if (rLow > 1e-6)
+		{
+			const float inv = static_cast<float>(1.0 / rLow);
+			for (float& x : whitenedLow) x *= inv;
+		}
+
+		for (int f = 0; f < numFrames; ++f)
+			out.combined[static_cast<size_t>(f)] = whitenedFull[static_cast<size_t>(f)]
+			                                     + 0.6f * whitenedLow[static_cast<size_t>(f)];
+
+		return out;
+	}
+
+	// Score a candidate BPM by phase-folding the onset curve over the whole track.
+	// Returns the peak smoothed folded onset strength normalized by the mean.
+	double scoreTempoFolded(const std::vector<float>& onset, double envRate, double bpm,
+	                        double* outBestPhaseNorm = nullptr, double* outMean = nullptr)
+	{
+		if (bpm <= 0.0 || onset.empty())
+			return 0.0;
+
+		const double periodFrames = 60.0 * envRate / bpm;
+		if (periodFrames < 4.0)
+			return 0.0;
+
+		double bins[kPhaseBins] = {};
+		const int n = static_cast<int>(onset.size());
+		const double invPeriod = static_cast<double>(kPhaseBins) / periodFrames;
+
+		for (int i = 0; i < n; ++i)
+		{
+			const float val = onset[static_cast<size_t>(i)];
+			if (val <= 0.0f)
+				continue;
+			double pos = std::fmod(static_cast<double>(i) * invPeriod, static_cast<double>(kPhaseBins));
+			if (pos < 0.0)
+				pos += static_cast<double>(kPhaseBins);
+			const int b0 = static_cast<int>(pos) & (kPhaseBins - 1);
+			const int b1 = (b0 + 1) & (kPhaseBins - 1);
+			const double frac = pos - std::floor(pos);
+			bins[b0] += val * (1.0 - frac);
+			bins[b1] += val * frac;
+		}
+
 		double sum = 0.0;
-		int start = f * frameSize;
-		for (int s = 0; s < frameSize; ++s)
+		double best = 0.0;
+		int bestBin = 0;
+		for (int b = 0; b < kPhaseBins; ++b)
 		{
-			double val = static_cast<double>(filtered[static_cast<size_t>(start + s)]);
-			sum += val * val;
+			const double s = 0.25 * bins[(b - 1 + kPhaseBins) & (kPhaseBins - 1)]
+			               + 0.50 * bins[b]
+			               + 0.25 * bins[(b + 1) & (kPhaseBins - 1)];
+			sum += s;
+			if (s > best)
+			{
+				best = s;
+				bestBin = b;
+			}
 		}
-		energy[static_cast<size_t>(f)] = sum / frameSize;
+
+		const double mean = sum / static_cast<double>(kPhaseBins);
+		if (outBestPhaseNorm != nullptr)
+			*outBestPhaseNorm = static_cast<double>(bestBin) / static_cast<double>(kPhaseBins);
+		if (outMean != nullptr)
+			*outMean = mean;
+
+		return (mean > 1e-9) ? (best / mean) : 0.0;
 	}
 
-	// Spectral flux (positive energy differences)
-	std::vector<double> flux(static_cast<size_t>(numFrames), 0.0);
-	for (int f = 1; f < numFrames; ++f)
+	// Refine around a seed BPM in two stages: ±2.0 BPM @ 0.1, then ±0.2 BPM @ 0.01.
+	double refineTempo(const std::vector<float>& onset, double envRate, double seedBpm, double& outScore)
 	{
-		double diff = energy[static_cast<size_t>(f)] - energy[static_cast<size_t>(f - 1)];
-		if (diff > 0.0) flux[static_cast<size_t>(f)] = diff;
-	}
+		double bestBpm = seedBpm;
+		double bestScore = 0.0;
 
-	// Adaptive threshold: running mean over ~0.5s window, scaled by 1.5x
-	int windowSize = static_cast<int>(0.5 / 0.01);
-	if (windowSize < 1) windowSize = 1;
-	std::vector<double> threshold(static_cast<size_t>(numFrames), 0.0);
-	double runningSum = 0.0;
-	for (int f = 0; f < numFrames; ++f)
-	{
-		runningSum += flux[static_cast<size_t>(f)];
-		if (f >= windowSize)
-			runningSum -= flux[static_cast<size_t>(f - windowSize)];
-		int count = std::min(f + 1, windowSize);
-		threshold[static_cast<size_t>(f)] = 1.5 * runningSum / count;
-	}
-
-	// Peak picking: flux > threshold AND local maximum
-	std::vector<double> onsetPositions;
-	for (int f = 2; f < numFrames - 1; ++f)
-	{
-		if (flux[static_cast<size_t>(f)] > threshold[static_cast<size_t>(f)] &&
-			flux[static_cast<size_t>(f)] > flux[static_cast<size_t>(f - 1)] &&
-			flux[static_cast<size_t>(f)] > flux[static_cast<size_t>(f + 1)])
+		const double lo1 = std::max(55.0, seedBpm - 2.0);
+		const double hi1 = std::min(210.0, seedBpm + 2.0);
+		for (double bpm = lo1; bpm <= hi1 + 1e-9; bpm += 0.1)
 		{
-			onsetPositions.push_back(static_cast<double>(f) * 0.01);
+			const double s = scoreTempoFolded(onset, envRate, bpm);
+			if (s > bestScore)
+			{
+				bestScore = s;
+				bestBpm = bpm;
+			}
 		}
-	}
 
-	if (onsetPositions.size() < 4)
-		return 0.0;
-
-	// IOI histogram (1ms bins, 200-2000ms range = 30-300 BPM)
-	std::vector<int> histogram(1801, 0); // bins for 200ms to 2000ms
-	for (size_t i = 1; i < onsetPositions.size(); ++i)
-	{
-		double ioi = onsetPositions[i] - onsetPositions[i - 1];
-		int bin = static_cast<int>(std::round(ioi * 1000.0)) - 200;
-		if (bin >= 0 && bin < static_cast<int>(histogram.size()))
-			histogram[static_cast<size_t>(bin)]++;
-	}
-
-	// Find peak bin
-	int peakBin = 0;
-	int peakCount = 0;
-	for (int i = 0; i < static_cast<int>(histogram.size()); ++i)
-	{
-		if (histogram[static_cast<size_t>(i)] > peakCount)
+		const double lo2 = std::max(55.0, bestBpm - 0.20);
+		const double hi2 = std::min(210.0, bestBpm + 0.20);
+		for (double bpm = lo2; bpm <= hi2 + 1e-9; bpm += 0.01)
 		{
-			peakCount = histogram[static_cast<size_t>(i)];
-			peakBin = i;
+			const double s = scoreTempoFolded(onset, envRate, bpm);
+			if (s > bestScore)
+			{
+				bestScore = s;
+				bestBpm = bpm;
+			}
 		}
+
+		outScore = bestScore;
+		return bestBpm;
 	}
 
-	if (peakCount < 2)
-		return 0.0;
-
-	double dominantIOI = (static_cast<double>(peakBin) + 200.0) / 1000.0;
-	double bpm = 60.0 / dominantIOI;
-	return std::round(bpm * 10.0) / 10.0;
-}
-
-//==============================================================================
-// Algorithm 2: Autocorrelation of onset envelope
-//==============================================================================
-
-double BpmDetector::detectAutocorrelation(const float* samples, int numSamples, double sampleRate)
-{
-	if (numSamples < static_cast<int>(sampleRate * 2.0))
-		return 0.0;
-
-	// Compute RMS envelope at ~100 Hz (hop ~= sampleRate/100)
-	int hopSize = static_cast<int>(sampleRate / 100.0);
-	if (hopSize < 1) hopSize = 1;
-	int envLength = numSamples / hopSize;
-	if (envLength < 100) return 0.0;
-
-	std::vector<double> envelope(static_cast<size_t>(envLength));
-	for (int i = 0; i < envLength; ++i)
+	// Find top candidate lag via autocorrelation of onset curve.
+	struct AcfPeak
 	{
-		double sum = 0.0;
-		int start = i * hopSize;
-		int end = std::min(start + hopSize, numSamples);
-		for (int s = start; s < end; ++s)
+		double bpm = 0.0;
+		double strength = 0.0;
+	};
+
+	std::vector<AcfPeak> findAcfCandidates(const std::vector<float>& onset, double envRate, double& outRatio)
+	{
+		std::vector<AcfPeak> peaks;
+		outRatio = 0.0;
+
+		const int n = static_cast<int>(onset.size());
+		const int minLag = std::max(1, static_cast<int>(std::floor(60.0 * envRate / kMaxBpm)));
+		const int maxLag = std::min(n - 2, static_cast<int>(std::ceil(60.0 * envRate / kMinBpm)));
+		if (minLag >= maxLag)
+			return peaks;
+
+		// Subtract mean for unbiased autocorrelation.
+		double mean = 0.0;
+		for (float x : onset) mean += x;
+		mean /= static_cast<double>(n);
+
+		std::vector<float> centered(static_cast<size_t>(n));
+		double var = 0.0;
+		for (int i = 0; i < n; ++i)
 		{
-			double val = static_cast<double>(samples[s]);
-			sum += val * val;
+			const float c = onset[static_cast<size_t>(i)] - static_cast<float>(mean);
+			centered[static_cast<size_t>(i)] = c;
+			var += static_cast<double>(c) * static_cast<double>(c);
 		}
-		envelope[static_cast<size_t>(i)] = std::sqrt(sum / (end - start));
-	}
+		if (var < 1e-9)
+			return peaks;
 
-	// Subtract running mean to centre the signal
-	double envMean = 0.0;
-	for (auto v : envelope) envMean += v;
-	envMean /= envelope.size();
-	for (auto& v : envelope) v -= envMean;
+		const int numLags = maxLag - minLag + 1;
+		std::vector<double> acf(static_cast<size_t>(numLags), 0.0);
+		double sumAbs = 0.0;
+		double maxRaw = 0.0;
 
-	// Autocorrelation for lags corresponding to 60-200 BPM
-	double envelopeRate = 100.0; // samples per second in envelope domain
-	int minLag = static_cast<int>(envelopeRate * 60.0 / 200.0); // 200 BPM
-	int maxLag = static_cast<int>(envelopeRate * 60.0 / 60.0);  // 60 BPM
-
-	if (maxLag >= envLength) maxLag = envLength - 1;
-	if (minLag < 1) minLag = 1;
-	if (minLag >= maxLag) return 0.0;
-
-	std::vector<double> acf(static_cast<size_t>(maxLag - minLag + 1), 0.0);
-	for (int lag = minLag; lag <= maxLag; ++lag)
-	{
-		double sum = 0.0;
-		int count = envLength - lag;
-		for (int i = 0; i < count; ++i)
-			sum += envelope[static_cast<size_t>(i)] * envelope[static_cast<size_t>(i + lag)];
-		acf[static_cast<size_t>(lag - minLag)] = sum / count;
-	}
-
-	// Find peak
-	int peakIdx = 0;
-	double peakVal = acf[0];
-	for (int i = 1; i < static_cast<int>(acf.size()); ++i)
-	{
-		if (acf[static_cast<size_t>(i)] > peakVal)
+		for (int lag = minLag; lag <= maxLag; ++lag)
 		{
-			peakVal = acf[static_cast<size_t>(i)];
-			peakIdx = i;
+			double sum = 0.0;
+			const int count = n - lag;
+			for (int i = 0; i < count; ++i)
+				sum += static_cast<double>(centered[static_cast<size_t>(i)])
+				     * static_cast<double>(centered[static_cast<size_t>(i + lag)]);
+
+			const double raw = sum / static_cast<double>(count);
+			const double bpm = 60.0 * envRate / static_cast<double>(lag);
+			acf[static_cast<size_t>(lag - minLag)] = raw * tempoPrior(bpm);
+			sumAbs += std::abs(raw);
+			if (raw > maxRaw)
+				maxRaw = raw;
 		}
-	}
 
-	double peakLag = static_cast<double>(peakIdx + minLag);
-	double bpm = 60.0 * envelopeRate / peakLag;
-	return std::round(bpm * 10.0) / 10.0;
-}
+		const double avgAbs = sumAbs / static_cast<double>(numLags);
+		outRatio = (avgAbs > 1e-12) ? (maxRaw / avgAbs) : 0.0;
 
-//==============================================================================
-// Algorithm 3: Differential rectified energy autocorrelation
-//==============================================================================
-
-double BpmDetector::detectDifferentialEnergy(const float* samples, int numSamples, double sampleRate)
-{
-	if (numSamples < static_cast<int>(sampleRate * 2.0))
-		return 0.0;
-
-	// Compute energy per ~10ms frame (full-band)
-	int frameSize = static_cast<int>(sampleRate * 0.01);
-	if (frameSize < 1) frameSize = 1;
-	int numFrames = numSamples / frameSize;
-	if (numFrames < 50) return 0.0;
-
-	std::vector<double> energy(static_cast<size_t>(numFrames));
-	for (int f = 0; f < numFrames; ++f)
-	{
-		double sum = 0.0;
-		int start = f * frameSize;
-		for (int s = 0; s < frameSize; ++s)
+		// Gather local maxima in ACF
+		for (int i = 1; i < numLags - 1; ++i)
 		{
-			double val = static_cast<double>(samples[start + s]);
-			sum += val * val;
+			const double v = acf[static_cast<size_t>(i)];
+			if (v > 0.0 && v >= acf[static_cast<size_t>(i - 1)] && v >= acf[static_cast<size_t>(i + 1)])
+			{
+				const double lag = static_cast<double>(minLag + i);
+				AcfPeak p;
+				p.bpm = 60.0 * envRate / lag;
+				p.strength = v;
+				peaks.push_back(p);
+			}
 		}
-		energy[static_cast<size_t>(f)] = sum / frameSize;
+
+		std::sort(peaks.begin(), peaks.end(), [](const AcfPeak& a, const AcfPeak& b) {
+			return a.strength > b.strength;
+		});
+
+		if (peaks.size() > 5)
+			peaks.resize(5);
+		return peaks;
 	}
 
-	// Half-wave rectified differences
-	std::vector<double> diffRect(static_cast<size_t>(numFrames), 0.0);
-	for (int f = 1; f < numFrames; ++f)
+	// Detect the first beat offset in 1 ms steps, bass-weighted, with attack walk-back.
+	double detectFirstBeatOffset(const OnsetCurves& curves, double bpm,
+	                             double& outDownbeatOffset, bool& outUncertain)
 	{
-		double diff = energy[static_cast<size_t>(f)] - energy[static_cast<size_t>(f - 1)];
-		if (diff > 0.0) diffRect[static_cast<size_t>(f)] = diff;
-	}
+		outDownbeatOffset = 0.0;
+		outUncertain = true;
 
-	// Autocorrelation for BPM range 60-200
-	double frameRate = 1.0 / 0.01; // 100 frames/s
-	int minLag = static_cast<int>(frameRate * 60.0 / 200.0);
-	int maxLag = static_cast<int>(frameRate * 60.0 / 60.0);
+		if (bpm <= 0.0 || curves.fullFlux.empty())
+			return 0.0;
 
-	if (maxLag >= numFrames) maxLag = numFrames - 1;
-	if (minLag < 1) minLag = 1;
-	if (minLag >= maxLag) return 0.0;
+		const double beatPeriod = 60.0 / bpm;
+		const int periodMs = std::max(50, static_cast<int>(std::round(beatPeriod * 1000.0)));
+		const int numFrames = static_cast<int>(curves.fullFlux.size());
+		const double frameSecs = 1.0 / curves.envRate;
+		const double halfWinSecs = static_cast<double>(kFftSize) * 0.5 / kTargetRate;
 
-	std::vector<double> acf(static_cast<size_t>(maxLag - minLag + 1), 0.0);
-	for (int lag = minLag; lag <= maxLag; ++lag)
-	{
-		double sum = 0.0;
-		int count = numFrames - lag;
-		for (int i = 0; i < count; ++i)
-			sum += diffRect[static_cast<size_t>(i)] * diffRect[static_cast<size_t>(i + lag)];
-		acf[static_cast<size_t>(lag - minLag)] = sum / count;
-	}
+		// Build bass-weighted onset score folded at 1 ms resolution.
+		std::vector<double> phaseScore(static_cast<size_t>(periodMs), 0.0);
 
-	// Find peak
-	int peakIdx = 0;
-	double peakVal = acf[0];
-	for (int i = 1; i < static_cast<int>(acf.size()); ++i)
-	{
-		if (acf[static_cast<size_t>(i)] > peakVal)
+		// Compute simple scales so lowFlux dominates slightly (kick marks the beat).
+		double lowSum = 0.0, fullSum = 0.0;
+		for (int f = 0; f < numFrames; ++f)
 		{
-			peakVal = acf[static_cast<size_t>(i)];
-			peakIdx = i;
+			lowSum  += curves.lowFlux[static_cast<size_t>(f)];
+			fullSum += curves.fullFlux[static_cast<size_t>(f)];
 		}
-	}
+		const double lowGain  = (lowSum  > 1e-6) ? (2.0 / lowSum)  : 0.0;
+		const double fullGain = (fullSum > 1e-6) ? (1.0 / fullSum) : 0.0;
 
-	double peakLag = static_cast<double>(peakIdx + minLag);
-	double bpm = 60.0 * frameRate / peakLag;
-	return std::round(bpm * 10.0) / 10.0;
-}
+		for (int f = 0; f < numFrames; ++f)
+		{
+			const double w = lowGain  * curves.lowFlux[static_cast<size_t>(f)]
+			               + fullGain * curves.fullFlux[static_cast<size_t>(f)];
+			if (w <= 0.0)
+				continue;
+
+			// Frame f represents audio centered around f * frameSecs + halfWinSecs.
+			const double t = static_cast<double>(f) * frameSecs + halfWinSecs;
+			double mod = std::fmod(t, beatPeriod);
+			if (mod < 0.0) mod += beatPeriod;
+			const int ms = static_cast<int>(std::round(mod * 1000.0)) % periodMs;
+			phaseScore[static_cast<size_t>(ms)] += w;
+		}
+
+		// Smooth slightly (5 ms triangle/boxcar) to suppress single-ms jitter.
+		std::vector<double> smooth(static_cast<size_t>(periodMs), 0.0);
+		double bestVal = -1.0;
+		int bestMs = 0;
+		for (int m = 0; m < periodMs; ++m)
+		{
+			double s = 0.0;
+			for (int k = -3; k <= 3; ++k)
+			{
+				const double weight = 4.0 - static_cast<double>(std::abs(k));
+				const int idx = (m + k + periodMs) % periodMs;
+				s += weight * phaseScore[static_cast<size_t>(idx)];
+			}
+			smooth[static_cast<size_t>(m)] = s;
+			if (s > bestVal)
+			{
+				bestVal = s;
+				bestMs = m;
+			}
+		}
+
+		// Walk back from strongest onset peak to start of attack (typically 5-15 ms).
+		int attackMs = bestMs;
+		if (bestVal > 0.0)
+		{
+			const double thresh = bestVal * 0.25;
+			for (int step = 1; step <= 18; ++step)
+			{
+				const int prev = (bestMs - step + periodMs) % periodMs;
+				if (smooth[static_cast<size_t>(prev)] <= thresh)
+				{
+					attackMs = prev;
+					break;
+				}
+				attackMs = prev;
+			}
+		}
+
+		// Frame center accounts for FFT window latency; keep offset in [0, beatPeriod).
+		double offsetSecs = static_cast<double>(attackMs) / 1000.0;
+		offsetSecs = std::fmod(offsetSecs, beatPeriod);
+		if (offsetSecs < 0.0)
+			offsetSecs += beatPeriod;
+
+		// Estimate bar downbeat (beat 1 of 4) from energy modulation every 4 beats.
+		double barEnergy[4] = { 0.0, 0.0, 0.0, 0.0 };
+		const int totalBeats = static_cast<int>((numFrames * frameSecs - offsetSecs) / beatPeriod);
+		for (int b = 0; b < totalBeats; ++b)
+		{
+			const double beatTime = offsetSecs + b * beatPeriod;
+			const int startF = std::max(0, static_cast<int>(std::floor((beatTime - 0.02) * curves.envRate)));
+			const int endF   = std::min(numFrames - 1, static_cast<int>(std::ceil((beatTime + 0.12) * curves.envRate)));
+			double e = 0.0;
+			for (int f = startF; f <= endF; ++f)
+				e += curves.lowEnergy[static_cast<size_t>(f)] + 0.25 * curves.fullEnergy[static_cast<size_t>(f)];
+			barEnergy[b & 3] += e;
+		}
+
+		int bestBarPhase = 0;
+		double topE = barEnergy[0];
+		double secondE = 0.0;
+		for (int p = 1; p < 4; ++p)
+		{
+			if (barEnergy[p] > topE)
+			{
+				secondE = topE;
+				topE = barEnergy[p];
+				bestBarPhase = p;
+			}
+			else if (barEnergy[p] > secondE)
+			{
+				secondE = barEnergy[p];
+			}
+		}
+
+		outUncertain = (topE <= 1e-12) || ((topE - secondE) / topE < 0.08);
+		outDownbeatOffset = std::fmod(offsetSecs + bestBarPhase * beatPeriod, 4.0 * beatPeriod);
+		return offsetSecs;
+	}
+} // namespace
 
 //==============================================================================
 // Read BPM from metadata via TagLib
@@ -304,17 +498,150 @@ double BpmDetector::readBpmFromMetadata(const juce::String& filePath)
 		TagLib::StringList bpmList = props["BPM"];
 		if (!bpmList.isEmpty())
 		{
-			// Use toDouble via std conversion to preserve fractional BPM
 			juce::String bpmStr(bpmList.front().toCString());
 			double bpm = bpmStr.getDoubleValue();
-			if (isPlausibleBpm(bpm)) return bpm;
+			if (isPlausibleBpm(bpm))
+				return bpm;
 		}
 	}
 	return 0.0;
 }
 
 //==============================================================================
-// Multi-sample consensus analysis
+// Single-pass analysis from mono buffer
+//==============================================================================
+
+BpmResult BpmDetector::analyzeSamples(const float* monoSamples, int numSamples, double sampleRate)
+{
+	BpmResult result;
+	if (monoSamples == nullptr || numSamples <= 0 || sampleRate <= 0.0)
+		return result;
+
+	const double durationSecs = static_cast<double>(numSamples) / sampleRate;
+	if (durationSecs < kMinTrackSecs)
+		return result;
+
+	// Downsample to ~11025 Hz using boxcar anti-aliasing average.
+	const double ratio = sampleRate / kTargetRate;
+	const int outLen = std::max(0, static_cast<int>(std::floor(static_cast<double>(numSamples) / ratio)));
+	std::vector<float> downsampled;
+	downsampled.reserve(static_cast<size_t>(outLen));
+
+	double pos = 0.0;
+	for (int i = 0; i < outLen; ++i)
+	{
+		const int start = static_cast<int>(pos);
+		const int end   = std::min(numSamples, std::max(start + 1, static_cast<int>(pos + ratio)));
+		double sum = 0.0;
+		for (int s = start; s < end; ++s)
+			sum += monoSamples[s];
+		downsampled.push_back(static_cast<float>(sum / static_cast<double>(end - start)));
+		pos += ratio;
+	}
+
+	const double actualRate = (ratio >= 1.0) ? (sampleRate / ratio) : sampleRate;
+	OnsetCurves curves = computeOnsetCurves(downsampled, actualRate);
+	if (curves.combined.size() < 64 || curves.rms < kSilenceRms)
+		return result;
+
+	double acfPeakRatio = 0.0;
+	auto acfCandidates = findAcfCandidates(curves.combined, curves.envRate, acfPeakRatio);
+	if (acfCandidates.empty())
+		return result;
+
+	// Reject clearly non-periodic audio (speech, pink/white noise).
+	if (acfPeakRatio < 1.8)
+		return result;
+
+	// Refine the top ACF candidates and keep the best-scoring grid alignment.
+	double bestBpm = 0.0;
+	double bestScore = 0.0;
+	double bestWeighted = 0.0;
+
+	for (const auto& cand : acfCandidates)
+	{
+		double rawScore = 0.0;
+		const double refined = refineTempo(curves.combined, curves.envRate, cand.bpm, rawScore);
+		const double weighted = rawScore * tempoPrior(refined);
+		if (weighted > bestWeighted)
+		{
+			bestWeighted = weighted;
+			bestScore = rawScore;
+			bestBpm = refined;
+		}
+	}
+
+	if (bestBpm <= 0.0 || bestScore < 2.2)
+		return result;
+
+	// Compare half, same, and double tempo by the same folded-grid score.
+	struct OctaveCandidate { double bpm; double rawScore; double weighted; };
+	std::vector<OctaveCandidate> octaves;
+	const double multipliers[3] = { 0.5, 1.0, 2.0 };
+	for (double m : multipliers)
+	{
+		const double c = bestBpm * m;
+		if (c < 55.0 || c > 210.0)
+			continue;
+		const double s = scoreTempoFolded(curves.combined, curves.envRate, c);
+		// Slight boost for 90-180 BPM range.
+		double w = s * tempoPrior(c);
+		// Mild penalty if doubling gives virtually identical score (avoids turning 87 into 174
+		// on sparse beats) while still letting true 174 BPM win when every beat is strong.
+		if (m == 2.0 && c > 165.0)
+			w *= 0.99;
+		octaves.push_back({ c, s, w });
+	}
+
+	std::sort(octaves.begin(), octaves.end(), [](const OctaveCandidate& a, const OctaveCandidate& b) {
+		return a.weighted > b.weighted;
+	});
+
+	double finalBpm = octaves[0].bpm;
+	double altBpm = (octaves.size() > 1) ? octaves[1].bpm : 0.0;
+
+	// Snap to integer if within 0.03 BPM.
+	auto snapBpm = [](double b) {
+		if (b <= 0.0) return 0.0;
+		const double nearestInt = std::round(b);
+		if (std::abs(b - nearestInt) <= 0.03)
+			return nearestInt;
+		return std::round(b * 100.0) / 100.0;
+	};
+
+	finalBpm = snapBpm(finalBpm);
+	altBpm   = snapBpm(altBpm);
+
+	// Calibrated confidence from grid peak-to-mean ratio and ACF periodicity.
+	const double foldConf = juce::jlimit(0.0, 1.0, (octaves[0].rawScore - 1.8) / 8.0);
+	const double acfConf  = juce::jlimit(0.0, 1.0, (acfPeakRatio - 1.5) / 6.0);
+	double confidence = 0.65 * foldConf + 0.35 * acfConf;
+
+	// Penalise confidence slightly if an octave alternative scored very closely.
+	if (octaves.size() > 1 && octaves[0].weighted > 0.0)
+	{
+		const double margin = (octaves[0].weighted - octaves[1].weighted) / octaves[0].weighted;
+		if (margin < 0.05)
+			confidence *= 0.85;
+	}
+	confidence = juce::jlimit(0.0, 0.99, confidence);
+
+	// Detect first beat offset & bar downbeat estimate.
+	double downbeatOffset = 0.0;
+	bool downbeatUncertain = true;
+	const double offsetSecs = detectFirstBeatOffset(curves, finalBpm, downbeatOffset, downbeatUncertain);
+
+	result.bpm                = finalBpm;
+	result.altBpm             = altBpm;
+	result.confidence         = confidence;
+	result.gridOffsetSecs     = offsetSecs;
+	result.downbeatOffsetSecs = downbeatOffset;
+	result.downbeatUncertain  = downbeatUncertain;
+	return result;
+}
+
+//==============================================================================
+// Single-pass analysis from AudioFormatReader (streaming in chunks)
 //==============================================================================
 
 BpmResult BpmDetector::analyze(juce::AudioFormatReader* reader)
@@ -323,116 +650,64 @@ BpmResult BpmDetector::analyze(juce::AudioFormatReader* reader)
 	if (reader == nullptr)
 		return result;
 
-	auto totalSamples = reader->lengthInSamples;
-	double sampleRate = reader->sampleRate;
-	int numChannels = static_cast<int>(reader->numChannels);
+	const juce::int64 totalSamples = reader->lengthInSamples;
+	const double sampleRate        = reader->sampleRate;
+	const int numChannels          = static_cast<int>(reader->numChannels);
 
-	if (totalSamples < static_cast<juce::int64>(sampleRate * 2.0) || sampleRate <= 0.0)
+	if (sampleRate <= 0.0 || numChannels <= 0)
 		return result;
 
-	// Segment parameters
-	constexpr int numSegments = 5;
-	double segmentDuration = 8.0; // seconds
-	int segmentSamples = static_cast<int>(sampleRate * segmentDuration);
+	const double durationSecs = static_cast<double>(totalSamples) / sampleRate;
+	if (durationSecs < kMinTrackSecs)
+		return result;
 
-	// Avoid first/last 5% of the track
-	juce::int64 safeStart = static_cast<juce::int64>(totalSamples * 0.05);
-	juce::int64 safeEnd = totalSamples - static_cast<juce::int64>(totalSamples * 0.05) - segmentSamples;
+	// Stream the entire track in chunks, mixing to mono and downsampling directly
+	// to ~11 kHz so peak memory stays small (~13 MB for a 5-minute track).
+	const double ratio = std::max(1.0, sampleRate / kTargetRate);
+	const double actualRate = sampleRate / ratio;
+	const int outEstimate = static_cast<int>(std::ceil(static_cast<double>(totalSamples) / ratio));
 
-	if (safeEnd <= safeStart)
+	std::vector<float> downsampled;
+	downsampled.reserve(static_cast<size_t>(outEstimate));
+
+	constexpr int kChunkFrames = 32768;
+	juce::AudioBuffer<float> chunk(numChannels, kChunkFrames);
+
+	juce::int64 readPos = 0;
+	double carryPos = 0.0;
+	double accum = 0.0;
+	int accumCount = 0;
+	const float invCh = 1.0f / static_cast<float>(numChannels);
+
+	while (readPos < totalSamples)
 	{
-		// Track too short for multi-segment - use entire track
-		safeStart = 0;
-		safeEnd = 0;
-		segmentSamples = static_cast<int>(totalSamples);
-	}
+		const int toRead = static_cast<int>(std::min<juce::int64>(kChunkFrames, totalSamples - readPos));
+		reader->read(&chunk, 0, toRead, readPos, true, true);
 
-	// Generate random segment positions
-	std::mt19937 rng(42); // Fixed seed for reproducibility
-	std::uniform_int_distribution<juce::int64> dist(safeStart, std::max(safeStart, safeEnd));
-
-	std::vector<double> allEstimates;
-	allEstimates.reserve(numSegments * 3);
-
-	for (int seg = 0; seg < numSegments; ++seg)
-	{
-		juce::int64 startSample = (safeEnd > safeStart) ? dist(rng) : 0;
-
-		// Read segment into buffer
-		juce::AudioBuffer<float> buffer(numChannels, segmentSamples);
-		reader->read(&buffer, 0, segmentSamples, startSample, true, true);
-
-		// Mix to mono
-		std::vector<float> mono(static_cast<size_t>(segmentSamples), 0.0f);
-		for (int ch = 0; ch < numChannels; ++ch)
+		for (int i = 0; i < toRead; ++i)
 		{
-			const float* channelData = buffer.getReadPointer(ch);
-			for (int s = 0; s < segmentSamples; ++s)
-				mono[static_cast<size_t>(s)] += channelData[s];
+			float mono = 0.0f;
+			for (int ch = 0; ch < numChannels; ++ch)
+				mono += chunk.getSample(ch, i);
+			mono *= invCh;
+
+			accum += mono;
+			accumCount += 1;
+			carryPos += 1.0;
+
+			if (carryPos >= ratio)
+			{
+				downsampled.push_back(static_cast<float>(accum / static_cast<double>(accumCount)));
+				accum = 0.0;
+				accumCount = 0;
+				carryPos -= ratio;
+			}
 		}
-		float scale = 1.0f / static_cast<float>(numChannels);
-		for (auto& s : mono) s *= scale;
-
-		// Run all three algorithms
-		double bpm1 = detectBassOnset(mono.data(), segmentSamples, sampleRate);
-		double bpm2 = detectAutocorrelation(mono.data(), segmentSamples, sampleRate);
-		double bpm3 = detectDifferentialEnergy(mono.data(), segmentSamples, sampleRate);
-
-		// Octave-correct all estimates to 70-170 range
-		if (bpm1 > 0.0) allEstimates.push_back(octaveCorrect(bpm1));
-		if (bpm2 > 0.0) allEstimates.push_back(octaveCorrect(bpm2));
-		if (bpm3 > 0.0) allEstimates.push_back(octaveCorrect(bpm3));
+		readPos += toRead;
 	}
 
-	if (allEstimates.empty())
-		return result;
+	if (accumCount > 0)
+		downsampled.push_back(static_cast<float>(accum / static_cast<double>(accumCount)));
 
-	// If only 1-2 estimates, return the median directly
-	if (allEstimates.size() < 3)
-	{
-		std::sort(allEstimates.begin(), allEstimates.end());
-		result.bpm = std::round(allEstimates[allEstimates.size() / 2] * 10.0) / 10.0;
-		result.confidence = 0.3;
-		return result;
-	}
-
-	// Cluster estimates: find largest group within ±2 BPM tolerance
-	std::sort(allEstimates.begin(), allEstimates.end());
-
-	size_t bestClusterStart = 0;
-	size_t bestClusterSize = 0;
-
-	for (size_t i = 0; i < allEstimates.size(); ++i)
-	{
-		size_t clusterSize = 0;
-		for (size_t j = i; j < allEstimates.size(); ++j)
-		{
-			if (allEstimates[j] - allEstimates[i] <= 4.0) // ±2 BPM window
-				clusterSize = j - i + 1;
-			else
-				break;
-		}
-		if (clusterSize > bestClusterSize)
-		{
-			bestClusterSize = clusterSize;
-			bestClusterStart = i;
-		}
-	}
-
-	// If no decent cluster, fall back to median of all estimates
-	if (bestClusterSize < 2)
-	{
-		result.bpm = std::round(allEstimates[allEstimates.size() / 2] * 10.0) / 10.0;
-		result.confidence = 0.3;
-		return result;
-	}
-
-	// Median of the best cluster
-	size_t medianIdx = bestClusterStart + bestClusterSize / 2;
-	double consensusBpm = allEstimates[medianIdx];
-
-	result.bpm = std::round(consensusBpm * 10.0) / 10.0;
-	result.confidence = static_cast<double>(bestClusterSize) / static_cast<double>(allEstimates.size());
-
-	return result;
+	return analyzeSamples(downsampled.data(), static_cast<int>(downsampled.size()), actualRate);
 }

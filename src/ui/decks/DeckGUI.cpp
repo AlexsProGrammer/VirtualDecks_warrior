@@ -366,15 +366,25 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	gridBpmEditor.setColour(juce::TextEditor::outlineColourId, theme.withAlpha(0.5f));
 	gridBpmEditor.setLookAndFeel(&customLookAndFeel);
 	auto applyBpmFromEditor = [this]() {
+		if (!gridBpmEditorDirty)
+			return;
+		gridBpmEditorDirty = false;
 		double newBpm = gridBpmEditor.getText().getDoubleValue();
-		if (newBpm > 20.0 && newBpm < 300.0) {
+		if (isPlausibleBpm(newBpm)) {
 			BeatGrid grid = player->getBeatGrid();
-			grid.bpm = newBpm;
+			grid.bpm = std::round(newBpm * 100.0) / 100.0;
 			grid.isManualBpm = true;
 			player->setBeatGrid(grid);
+			if (beatSyncManager != nullptr)
+				beatSyncManager->onBpmUpdated(deckIndex);
+			updateGridBpmDisplay();
 			saveTrackData(grid);
 		}
+		else {
+			updateGridBpmDisplay();
+		}
 	};
+	gridBpmEditor.onTextChange = [this]() { gridBpmEditorDirty = true; };
 	gridBpmEditor.onReturnKey = applyBpmFromEditor;
 	gridBpmEditor.onFocusLost = applyBpmFromEditor;
 	transportContainer.addChildComponent(gridBpmEditor);
@@ -383,6 +393,9 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	gridNudgeRightBtn.addListener(this);
 	tapTempoBtn.addListener(this);
 	gridResetBtn.addListener(this);
+	gridBeat1Btn.addListener(this);
+	gridDoubleBtn.addListener(this);
+	gridHalveBtn.addListener(this);
 	gridNudgeLeftBtn.setColour(juce::TextButton::buttonColourId, UI::bgRoot);
 	gridNudgeLeftBtn.setLookAndFeel(&customLookAndFeel);
 	gridNudgeRightBtn.setColour(juce::TextButton::buttonColourId, UI::bgRoot);
@@ -391,11 +404,20 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	tapTempoBtn.setLookAndFeel(&customLookAndFeel);
 	gridResetBtn.setColour(juce::TextButton::buttonColourId, UI::bgRoot);
 	gridResetBtn.setLookAndFeel(&customLookAndFeel);
+	gridBeat1Btn.setColour(juce::TextButton::buttonColourId, UI::bgRoot);
+	gridBeat1Btn.setLookAndFeel(&customLookAndFeel);
+	gridDoubleBtn.setColour(juce::TextButton::buttonColourId, UI::bgRoot);
+	gridDoubleBtn.setLookAndFeel(&customLookAndFeel);
+	gridHalveBtn.setColour(juce::TextButton::buttonColourId, UI::bgRoot);
+	gridHalveBtn.setLookAndFeel(&customLookAndFeel);
 	transportContainer.addChildComponent(gridNudgeLeftBtn);
 	transportContainer.addChildComponent(gridNudgeRightBtn);
 	transportContainer.addChildComponent(gridOffsetLabel);
 	transportContainer.addChildComponent(tapTempoBtn);
 	transportContainer.addChildComponent(gridResetBtn);
+	transportContainer.addChildComponent(gridBeat1Btn);
+	transportContainer.addChildComponent(gridDoubleBtn);
+	transportContainer.addChildComponent(gridHalveBtn);
 
 	gridOffsetLabel.setEditable(false);
 	gridOffsetLabel.setJustificationType(juce::Justification::centred);
@@ -559,10 +581,13 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 
 	// Beat Grid tab
 	gridBpmEditor    .setTooltip("Type a BPM value and press Enter to override the detected tempo");
-	gridNudgeLeftBtn .setTooltip("Nudge beat grid earlier");
-	gridNudgeRightBtn.setTooltip("Nudge beat grid later");
-	tapTempoBtn      .setTooltip("Tap Tempo - tap repeatedly to set BPM");
+	gridNudgeLeftBtn .setTooltip("Nudge beat grid earlier (1 ms; hold Shift for 10 ms)");
+	gridNudgeRightBtn.setTooltip("Nudge beat grid later (1 ms; hold Shift for 10 ms)");
+	tapTempoBtn      .setTooltip("Tap Tempo - sets BPM (median interval) and aligns beat position");
 	gridResetBtn     .setTooltip("Reset beat grid to auto-detected values");
+	gridBeat1Btn     .setTooltip("Set beat 1 at the current playhead position");
+	gridDoubleBtn    .setTooltip("Double the beat-grid BPM");
+	gridHalveBtn     .setTooltip("Halve the beat-grid BPM");
 
 	// Beat Jump tab
 	jumpBackward16Btn.setTooltip("Jump back 16 beats");
@@ -857,6 +882,9 @@ void DeckGUI::resized()
 		gridNudgeRightBtn.setBounds(xOff + cellW + ctrlW / 2,   yOff + 14, ctrlW / 2 - 2, cellH - 18);
 		tapTempoBtn     .setBounds(xOff + cellW * 2,            yOff,        ctrlW,      cellH - 4);
 		gridResetBtn    .setBounds(xOff,                        yOff + cellH, ctrlW,     cellH - 4);
+		gridBeat1Btn    .setBounds(xOff + cellW,                yOff + cellH, ctrlW,     cellH - 4);
+		gridHalveBtn    .setBounds(xOff + cellW * 2,            yOff + cellH, ctrlW / 2 - 2, cellH - 4);
+		gridDoubleBtn   .setBounds(xOff + cellW * 2 + ctrlW / 2, yOff + cellH, ctrlW / 2 - 2, cellH - 4);
 
 		// -- Beat jump: 4×2 grid --
 		{
@@ -1265,10 +1293,13 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 	if (button == &loopDoubleBtn) dispatchSimple(Control::ActionId::LoopDouble);
 	if (button == &loopClearBtn)  dispatchSimple(Control::ActionId::LoopClear);
 
-	// Grid control buttons
+	// Grid control buttons (Plan 08)
+	const bool shiftHeld = juce::ModifierKeys::currentModifiers.isShiftDown();
+	const double nudgeStepSecs = shiftHeld ? 0.010 : 0.001;
+
 	if (button == &gridNudgeLeftBtn) {
 		BeatGrid grid = player->getBeatGrid();
-		grid.gridOffsetSecs -= 0.01;
+		grid.gridOffsetSecs -= nudgeStepSecs;
 		grid.isManualOffset = true;
 		player->setBeatGrid(grid);
 		saveTrackData(grid);
@@ -1276,31 +1307,93 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 
 	if (button == &gridNudgeRightBtn) {
 		BeatGrid grid = player->getBeatGrid();
-		grid.gridOffsetSecs += 0.01;
+		grid.gridOffsetSecs += nudgeStepSecs;
 		grid.isManualOffset = true;
 		player->setBeatGrid(grid);
 		saveTrackData(grid);
 	}
 
+	if (button == &gridBeat1Btn) {
+		if (player->isLoaded()) {
+			const double len = player->getLengthInSeconds();
+			if (len > 0.0) {
+				BeatGrid grid = player->getBeatGrid();
+				const double playheadSecs = player->getPositionRelative() * len;
+				if (grid.bpm > 0.0) {
+					const double beatPeriod = 60.0 / grid.bpm;
+					double offset = std::fmod(playheadSecs, beatPeriod);
+					if (offset < 0.0) offset += beatPeriod;
+					grid.gridOffsetSecs = offset;
+				}
+				else {
+					grid.gridOffsetSecs = playheadSecs;
+				}
+				grid.isManualOffset = true;
+				grid.downbeatUncertain = false;
+				player->setBeatGrid(grid);
+				saveTrackData(grid);
+			}
+		}
+	}
+
+	if (button == &gridDoubleBtn || button == &gridHalveBtn) {
+		BeatGrid grid = player->getBeatGrid();
+		if (grid.bpm > 0.0) {
+			const double factor = (button == &gridDoubleBtn) ? 2.0 : 0.5;
+			const double newBpm = grid.bpm * factor;
+			if (isPlausibleBpm(newBpm)) {
+				grid.bpm = std::round(newBpm * 100.0) / 100.0;
+				grid.isManualBpm = true;
+				player->setBeatGrid(grid);
+				if (beatSyncManager != nullptr)
+					beatSyncManager->onBpmUpdated(deckIndex);
+				updateGridBpmDisplay();
+				saveTrackData(grid);
+			}
+		}
+	}
+
 	if (button == &tapTempoBtn) {
-		double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+		const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
 		if (!tapTimes.empty() && (now - tapTimes.back()) > 3.0)
 			tapTimes.clear(); // Reset if too long between taps
 
 		tapTimes.push_back(now);
+		if (tapTimes.size() > 16)
+			tapTimes.erase(tapTimes.begin());
 
+		// Compute median interval so one late/early tap does not skew BPM.
 		if (tapTimes.size() >= 2) {
-			// Average the last 8 intervals (or fewer if not enough taps)
-			size_t count = std::min(tapTimes.size() - 1, static_cast<size_t>(8));
-			double totalInterval = tapTimes.back() - tapTimes[tapTimes.size() - 1 - count];
-			double avgInterval = totalInterval / static_cast<double>(count);
-			double tapBpm = 60.0 / avgInterval;
+			std::vector<double> intervals;
+			intervals.reserve(tapTimes.size() - 1);
+			for (size_t k = 1; k < tapTimes.size(); ++k)
+				intervals.push_back(tapTimes[k] - tapTimes[k - 1]);
+			std::sort(intervals.begin(), intervals.end());
+			const size_t mid = intervals.size() / 2;
+			const double medianInterval = (intervals.size() % 2 == 1)
+				? intervals[mid]
+				: 0.5 * (intervals[mid - 1] + intervals[mid]);
 
-			if (tapBpm > 20.0 && tapBpm < 300.0) {
+			const double tapBpm = (medianInterval > 0.0) ? (60.0 / medianInterval) : 0.0;
+			if (isPlausibleBpm(tapBpm)) {
 				BeatGrid grid = player->getBeatGrid();
-				grid.bpm = std::round(tapBpm * 10.0) / 10.0;
+				grid.bpm = std::round(tapBpm * 100.0) / 100.0;
 				grid.isManualBpm = true;
+
+				// Also align the grid offset to the current playhead on tap.
+				const double len = player->getLengthInSeconds();
+				if (player->isLoaded() && len > 0.0) {
+					const double beatPeriod = 60.0 / grid.bpm;
+					const double playheadSecs = player->getPositionRelative() * len;
+					double offset = std::fmod(playheadSecs, beatPeriod);
+					if (offset < 0.0) offset += beatPeriod;
+					grid.gridOffsetSecs = offset;
+					grid.isManualOffset = true;
+				}
+
 				player->setBeatGrid(grid);
+				if (beatSyncManager != nullptr)
+					beatSyncManager->onBpmUpdated(deckIndex);
 				updateGridBpmDisplay();
 				saveTrackData(grid);
 			}
@@ -1308,12 +1401,7 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 	}
 
 	if (button == &gridResetBtn) {
-		double detectedBpm = player->getDetectedBpm();
-		BeatGrid grid;
-		grid.bpm = detectedBpm;
-		player->setBeatGrid(grid);
-		updateGridBpmDisplay();
-		saveTrackData(grid);
+		resetManualBeatGrid();
 	}
 
 	// Hot cue buttons (quantized for set and jump)
@@ -1603,7 +1691,10 @@ void DeckGUI::timerCallback() {
 	// Update BPM display
 	double currentBpm = player->getCurrentBpm();
 	if (currentBpm > 0.0) {
-		bpmValueLabel.setText(juce::String(currentBpm, 1), juce::dontSendNotification);
+		bpmValueLabel.setText(juce::String(currentBpm, 2), juce::dontSendNotification);
+	}
+	else if (bpmAnalyzing) {
+		bpmValueLabel.setText(juce::String::fromUTF8("analysing\xe2\x80\xa6"), juce::dontSendNotification);
 	}
 	else {
 		bpmValueLabel.setText("---", juce::dontSendNotification);
@@ -1798,20 +1889,38 @@ void DeckGUI::finishLoadDeck() {
 
 	// Load beat grid config for this track on a worker thread to avoid
 	// blocking the message thread on JSON disk I/O.
+	bpmAnalyzing = currentFileHash.isNotEmpty();
 	if (currentFileHash.isNotEmpty()) {
 		juce::Component::SafePointer<DeckGUI> safeSelf(this);
 		const juce::String requestedHash = currentFileHash;
-		TrackDataCache::loadAsync(currentFileHash, [safeSelf, requestedHash](TrackData cached) {
+		const juce::File localFile = t.url.getLocalFile();
+		TrackDataCache::loadAsync(currentFileHash, [safeSelf, requestedHash, localFile](TrackData cached) {
 			auto* self = safeSelf.getComponent();
 			if (self == nullptr) return;
 			// Stale-result guard: another track may have been loaded in the meantime.
 			if (self->currentFileHash != requestedHash) return;
+
+			// Plan 08 (H20): keep detected and manual grids strictly separate.
+			self->player->setDetectedGrid(
+				cached.detected.bpm,
+				cached.detected.offsetSecs,
+				cached.detected.altBpm,
+				cached.detected.confidence,
+				cached.detected.downbeatUncertain);
+
 			if (cached.beatGrid.bpm > 0.0) {
 				self->player->setBeatGrid(cached.beatGrid);
-			} else if (cached.detectedBpm > 0.0) {
-				BeatGrid grid;
-				grid.bpm = cached.detectedBpm;
-				self->player->setBeatGrid(grid);
+			}
+
+			// Trigger high-priority background analysis if not yet analysed with
+			// the current version (handles drag-and-drop and library upgrades).
+			if (cached.detected.version < TrackData::kAnalysisVersion
+				&& self->onRequestBpmAnalysis && localFile.existsAsFile()) {
+				self->bpmAnalyzing = true;
+				self->onRequestBpmAnalysis(localFile, requestedHash);
+			}
+			else {
+				self->bpmAnalyzing = false;
 			}
 			self->deckController.clearAllHotCues();
 			for (int i = 0; i < (int)self->cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
@@ -1921,14 +2030,68 @@ void DeckGUI::deckLoadFailed(int deckIdx, const juce::String& fileName) {
 void DeckGUI::saveTrackData(const BeatGrid& grid) {
 	if (currentFileHash.isEmpty())
 		return;
-	// Snapshot the detected BPM on the message thread (player getter is
-	// thread-safe but we want a value bound to *this* save), then dispatch
-	// the read-modify-write to a single-worker pool that serializes updates.
-	const double detectedBpm = player->getDetectedBpm();
-	TrackDataCache::updateAsync(currentFileHash, [grid, detectedBpm](TrackData& data) {
-		data.beatGrid = grid;
-		data.detectedBpm = detectedBpm;
+	// Plan 08 (H20): only mutate manual overrides here; never overwrite detected data.
+	TrackDataCache::updateAsync(currentFileHash, [grid](TrackData& data) {
+		if (grid.isManualBpm && isPlausibleBpm(grid.bpm)) {
+			data.manual.hasBpm = true;
+			data.manual.bpm    = grid.bpm;
+		}
+		if (grid.isManualOffset) {
+			data.manual.hasOffset  = true;
+			data.manual.offsetSecs = grid.gridOffsetSecs;
+		}
+		data.resolveEffectiveBeatGrid();
 	});
+}
+
+void DeckGUI::resetManualBeatGrid() {
+	BeatGrid grid;
+	grid.bpm               = player->getDetectedBpm();
+	grid.gridOffsetSecs    = player->getDetectedOffsetSecs();
+	grid.isManualBpm       = false;
+	grid.isManualOffset    = false;
+	grid.downbeatUncertain = player->isDetectedDownbeatUncertain();
+	grid.syncSingleSection();
+	player->setBeatGrid(grid);
+	if (beatSyncManager != nullptr)
+		beatSyncManager->onBpmUpdated(deckIndex);
+	updateGridBpmDisplay();
+
+	if (currentFileHash.isNotEmpty()) {
+		TrackDataCache::updateAsync(currentFileHash, [](TrackData& data) {
+			data.manual.hasBpm    = false;
+			data.manual.bpm       = 0.0;
+			data.manual.hasOffset = false;
+			data.manual.offsetSecs = 0.0;
+			data.resolveEffectiveBeatGrid();
+		});
+	}
+}
+
+void DeckGUI::onBpmAnalysisComplete(const juce::String& fileHash, const BpmResult& result) {
+	if (fileHash.isEmpty() || fileHash != currentFileHash)
+		return;
+
+	bpmAnalyzing = false;
+
+	// Store detected values without overwriting manual overrides (H20).
+	player->setDetectedGrid(result.bpm, result.gridOffsetSecs, result.altBpm,
+	                        result.confidence, result.downbeatUncertain);
+
+	BeatGrid grid = player->getBeatGrid();
+	if (!grid.isManualBpm)
+		grid.bpm = result.bpm;
+	if (!grid.isManualOffset) {
+		grid.gridOffsetSecs    = result.gridOffsetSecs;
+		grid.downbeatUncertain = result.downbeatUncertain;
+	}
+	grid.syncSingleSection();
+	player->setBeatGrid(grid);
+
+	if (beatSyncManager != nullptr)
+		beatSyncManager->onBpmUpdated(deckIndex);
+
+	updateGridBpmDisplay();
 }
 
 void DeckGUI::saveHotCuesToCache()
@@ -2091,6 +2254,9 @@ void DeckGUI::setGridControlsVisible(bool visible) {
 	gridOffsetLabel.setVisible(visible);
 	tapTempoBtn.setVisible(visible);
 	gridResetBtn.setVisible(visible);
+	gridBeat1Btn.setVisible(visible);
+	gridDoubleBtn.setVisible(visible);
+	gridHalveBtn.setVisible(visible);
 }
 
 /**
@@ -2100,8 +2266,9 @@ void DeckGUI::setGridControlsVisible(bool visible) {
  */
 void DeckGUI::updateGridBpmDisplay() {
 	double bpm = player->getBeatGrid().bpm;
+	gridBpmEditorDirty = false;
 	if (bpm > 0.0)
-		gridBpmEditor.setText(juce::String(bpm, 1), false);
+		gridBpmEditor.setText(juce::String(bpm, 2), false);
 	else
 		gridBpmEditor.setText("", false);
 }

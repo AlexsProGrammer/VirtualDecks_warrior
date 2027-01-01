@@ -316,8 +316,14 @@ private:
   /// Queue all tracks in a folder for background BPM analysis
   void queueBpmAnalysis(std::vector<track>& tracks);
 
+  /// Trigger background analysis for any file (even if not in library, e.g. dropped onto a deck).
+  void analyzeTrackFile(const juce::File& audioFile, const juce::String& fileHash, bool highPriority = false);
+
+  /// Optional callback invoked on the message thread when BPM analysis completes (Plan 08: H19).
+  std::function<void(const juce::String& fileHash, const BpmResult& result)> onBpmAnalysisComplete;
+
   /// Callback when background BPM analysis completes
-  void bpmAnalysisComplete(const juce::String& fileHash, double bpm) override;
+  void bpmAnalysisComplete(const juce::String& fileHash, const BpmResult& result) override;
 
   /// Guard: true while a deferred playlist.setTrackTitles() is already
   /// queued via callAsync so multiple BPM completions in the same message

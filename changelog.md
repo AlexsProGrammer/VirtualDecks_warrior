@@ -2,6 +2,32 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.14] - 2027-01-01
+
+Plan 08 – BPM and beat grid (`H17`, `H18`, `H19`, `H20`).
+
+### Added
+- **Single-pass spectral-flux BPM & first-beat detector (`src/core/analysis/BpmDetector.{h,cpp}`):**
+  - Streams audio to mono downsampled to ~11 kHz and computes full-band + bass-weighted (40–220 Hz) log-magnitude spectral flux at ~5.8 ms hop (64 samples).
+  - Coarse tempo search via autocorrelation with a gentle 90–180 BPM prior, rejecting silence, noise, and short clips (< 4 s) as no BPM.
+  - Fine two-stage tempo refinement over the full track down to 0.01 BPM using phase-folded onset alignment, integer snapping within 0.03 BPM, half/same/double comparison storing `altBpm`, and calibrated confidence.
+  - Bass-weighted first-beat offset detection in 1 ms steps with attack walk-back (up to 18 ms) and bar downbeat estimation marked `downbeatUncertain` when low-confidence.
+  - Added `BpmDetector::analyzeSamples()` overload for direct mono-buffer analysis and unit testing.
+- **Grid section list (`src/core/analysis/BeatGrid.h`):** Added `BeatGridSection` and `BeatGrid::sections` (single constant-tempo entry) plus `downbeatUncertain` flag to prepare for multi-section tempo tracks.
+- **Grid editing controls (`src/ui/decks/DeckGUI.{h,cpp}`):** Added `"B1"` ("Beat 1 here"), `"×2"`, and `"÷2"` buttons; changed nudge buttons `<`/`>` to 1 ms steps (10 ms with Shift); updated Tap Tempo to use the median interval and align grid offset to the playhead.
+- **Plan 08 tests & eval script:** Added synthetic BPM/offset accuracy (70–180 BPM including 127.35 and 174), silence/noise/short-track rejection, and `detected`/`manual` separation/reset tests to `tests/EngineTests.cpp` (with `BpmDetector.cpp` and `TrackDataCache.cpp` added to `tests/CMakeLists.txt`). Added `scripts/eval_bpm.py` for checking cached results against a local CSV of known BPMs.
+
+### Changed
+- **Separated detected and manual grid data (H20):**
+  - Added `DetectedGridData` (`bpm`, `offsetSecs`, `altBpm`, `confidence`, `version`, `downbeatUncertain`) and optional `ManualGridData` (`hasBpm`, `bpm`, `hasOffset`, `offsetSecs`) to `TrackData`, with `resolveEffectiveBeatGrid()` and automatic migration from legacy `isManualBpm`/`isManualOffset` flags.
+  - Bumped `TrackData::kAnalysisVersion` to `2` so old tracks re-analyse in the background without wiping manual overrides.
+  - `DJAudioPlayer::setBeatGrid()` no longer overwrites `detectedBpm`; added `setDetectedGrid()` and getters for detected offset, alternative BPM, confidence, and downbeat uncertainty.
+  - `DeckGUI`'s BPM field now displays two decimals, saves only when text was actually edited, and `RESET` deletes manual overrides to restore detected values.
+- **Analysis propagation & priority (H19):**
+  - `BpmAnalysisManager` now passes the full `BpmResult` to listeners, runs loaded deck tracks on a separate high-priority pool ahead of library imports, notifies even when BPM is `0.0` (so `"analysing…"` clears), and preserves manual overrides on write.
+  - Wired `Library::onBpmAnalysisComplete` to both decks (calling `beatSyncManager.onBpmUpdated(deckIndex)` on match) and `DeckGUI::onRequestBpmAnalysis` to `Library::analyzeTrackFile()` so drag-and-drop files are analysed and cached by hash.
+  - Updated `DeckGUI` and `PlaylistComponent` to show `"analysing…"` while analysis is in flight, `"---"` when completed with no BPM, and two decimal places when detected.
+
 ## [0.9.13] - 2027-01-01
 
 Plan 07 – MIDI (`H25`, `H27`, `H28`, `H29`, `H30`, `H31`, `M18`, `M19`, `M20`, `M21`).

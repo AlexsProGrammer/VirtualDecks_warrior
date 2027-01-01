@@ -1,11 +1,13 @@
 #include <JuceHeader.h>
 #include "TestHelpers.h"
 #include "core/audio/AudioEngine.h"
+#include "core/analysis/BpmDetector.h"
 #include "core/control/ActionDispatcher.h"
 #include "core/control/KeyboardController.h"
 #include "core/control/DeckController.h"
 #include "core/midi/MidiMapper.h"
 #include "core/data/MidiMappings.h"
+#include "core/data/TrackDataCache.h"
 
 using namespace TestHelpers;
 
@@ -717,6 +719,139 @@ public:
 
 			tempFile.deleteFile();
 			backupFile.deleteFile();
+		}
+
+		//======================================================================
+		// Plan 08 – BPM and beat grid (H17, H18, H19, H20)
+
+		beginTest("H17/H18: synthetic beat tempo and first-beat accuracy (70-180 BPM)");
+		{
+			auto makeKickTrack = [](double bpm, double offsetSecs, double durationSecs, double sampleRate, float noiseAmp) {
+				const int totalSamples = (int) std::round(durationSecs * sampleRate);
+				std::vector<float> mono((size_t) totalSamples, 0.0f);
+				const double beatPeriod = 60.0 / bpm;
+				juce::Random rng(12345);
+
+				// Synthesize a kick-drum-like decaying pitch-swept sine on every beat.
+				for (double beatTime = offsetSecs; beatTime < durationSecs; beatTime += beatPeriod)
+				{
+					const int start = (int) std::round(beatTime * sampleRate);
+					const int len   = (int) (0.14 * sampleRate);
+					double phase = 0.0;
+					for (int i = 0; i < len && start + i < totalSamples; ++i)
+					{
+						const double t = i / sampleRate;
+						const double freq = 55.0 + 130.0 * std::exp(-t * 35.0);
+						phase += 2.0 * juce::MathConstants<double>::pi * freq / sampleRate;
+						const double env = std::min(1.0, t / 0.002) * std::exp(-t * 18.0);
+						mono[(size_t) (start + i)] += (float) (0.9 * env * std::sin(phase));
+					}
+				}
+
+				if (noiseAmp > 0.0f)
+				{
+					for (float& s : mono)
+						s += noiseAmp * (rng.nextFloat() * 2.0f - 1.0f);
+				}
+				return mono;
+			};
+
+			struct Case { double bpm; double offsetSecs; float noise; bool allowHalf; };
+			const Case cases[] = {
+				{  70.00, 0.120, 0.02f, false },
+				{ 100.00, 0.050, 0.02f, false },
+				{ 120.00, 0.210, 0.03f, false },
+				{ 127.35, 0.085, 0.03f, false },
+				{ 140.00, 0.150, 0.04f, false },
+				{ 174.00, 0.095, 0.02f, true  },
+				{ 180.00, 0.060, 0.02f, true  },
+			};
+
+			for (const auto& c : cases)
+			{
+				const auto mono = makeKickTrack(c.bpm, c.offsetSecs, 45.0, kRate, c.noise);
+				const BpmResult res = BpmDetector::analyzeSamples(mono.data(), (int) mono.size(), kRate);
+
+				if (c.allowHalf)
+				{
+					const bool directMatch = std::abs(res.bpm - c.bpm) <= 0.05;
+					const bool halfWithAlt = std::abs(res.bpm - c.bpm * 0.5) <= 0.05
+					                      && std::abs(res.altBpm - c.bpm) <= 0.10;
+					expect(directMatch || halfWithAlt,
+						"Expected " + juce::String(c.bpm, 2) + " (or half w/ alt), got bpm="
+						+ juce::String(res.bpm, 2) + " alt=" + juce::String(res.altBpm, 2));
+				}
+				else
+				{
+					expect(std::abs(res.bpm - c.bpm) <= 0.05,
+						"Expected " + juce::String(c.bpm, 2) + ", got " + juce::String(res.bpm, 2));
+				}
+
+				// Compare first-beat offset modulo beat period (<= 10 ms).
+				const double period = 60.0 / (res.bpm > 0.0 ? res.bpm : c.bpm);
+				const double expectedMod = std::fmod(c.offsetSecs, period);
+				double diff = std::abs(res.gridOffsetSecs - expectedMod);
+				diff = std::min(diff, period - diff);
+				expect(diff <= 0.010,
+					"Expected offset ~" + juce::String(expectedMod, 4) + "s, got "
+					+ juce::String(res.gridOffsetSecs, 4) + "s (err=" + juce::String(diff * 1000.0, 1) + " ms)");
+				expect(res.confidence > 0.0 && res.confidence < 1.0);
+			}
+		}
+
+		beginTest("H18: silence, noise, and very short tracks return no BPM");
+		{
+			std::vector<float> silence((size_t) (kRate * 10.0), 0.0f);
+			expectEquals(BpmDetector::analyzeSamples(silence.data(), (int) silence.size(), kRate).bpm, 0.0);
+
+			std::vector<float> shortSig((size_t) (kRate * 2.0), 0.2f);
+			expectEquals(BpmDetector::analyzeSamples(shortSig.data(), (int) shortSig.size(), kRate).bpm, 0.0);
+
+			juce::Random rng(99);
+			std::vector<float> noise((size_t) (kRate * 12.0));
+			for (float& s : noise)
+				s = 0.2f * (rng.nextFloat() * 2.0f - 1.0f);
+			expectEquals(BpmDetector::analyzeSamples(noise.data(), (int) noise.size(), kRate).bpm, 0.0);
+		}
+
+		beginTest("H20: setBeatGrid preserves detected BPM and TrackData separates manual overrides");
+		{
+			DJAudioPlayer player(formats);
+			player.prepareToPlay(kBlock, kRate);
+			loadSignal(player, 10.0, tone);
+
+			player.setDetectedGrid(124.0, 0.123, 62.0, 0.88, false);
+			BeatGrid manual;
+			manual.bpm = 128.5;
+			manual.gridOffsetSecs = 0.250;
+			manual.isManualBpm = true;
+			manual.isManualOffset = true;
+			player.setBeatGrid(manual);
+
+			expectWithinAbsoluteError(player.getDetectedBpm(), 124.0, 1e-6);
+			expectWithinAbsoluteError(player.getDetectedOffsetSecs(), 0.123, 1e-6);
+			expectWithinAbsoluteError(player.getBeatGrid().bpm, 128.5, 1e-6);
+
+			// Verify TrackData resolve/reset semantics.
+			TrackData td;
+			td.detected.bpm        = 124.0;
+			td.detected.offsetSecs = 0.123;
+			td.detected.version    = TrackData::kAnalysisVersion;
+			td.manual.hasBpm       = true;
+			td.manual.bpm          = 128.5;
+			td.manual.hasOffset    = true;
+			td.manual.offsetSecs   = 0.250;
+			td.resolveEffectiveBeatGrid();
+			expectWithinAbsoluteError(td.beatGrid.bpm, 128.5, 1e-6);
+			expectWithinAbsoluteError(td.beatGrid.gridOffsetSecs, 0.250, 1e-6);
+			expect(td.beatGrid.isManualBpm && td.beatGrid.isManualOffset);
+
+			// RESET deletes manual values and restores detected values.
+			td.manual = ManualGridData {};
+			td.resolveEffectiveBeatGrid();
+			expectWithinAbsoluteError(td.beatGrid.bpm, 124.0, 1e-6);
+			expectWithinAbsoluteError(td.beatGrid.gridOffsetSecs, 0.123, 1e-6);
+			expect(!td.beatGrid.isManualBpm && !td.beatGrid.isManualOffset);
 		}
 	}
 };

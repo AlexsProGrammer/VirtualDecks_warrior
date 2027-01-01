@@ -265,6 +265,19 @@ MainComponent::MainComponent()
 	deckGUI1.setActionDispatcher(&actionDispatcher);
 	deckGUI2.setActionDispatcher(&actionDispatcher);
 
+	// Plan 08 (H19): propagate background BPM analysis to both decks and
+	// prioritise files loaded directly onto a deck (including drag-and-drop).
+	library.onBpmAnalysisComplete = [this](const juce::String& fileHash, const BpmResult& result) {
+		deckGUI1.onBpmAnalysisComplete(fileHash, result);
+		deckGUI2.onBpmAnalysisComplete(fileHash, result);
+	};
+	deckGUI1.onRequestBpmAnalysis = [this](const juce::File& file, const juce::String& fileHash) {
+		library.analyzeTrackFile(file, fileHash, true);
+	};
+	deckGUI2.onRequestBpmAnalysis = [this](const juce::File& file, const juce::String& fileHash) {
+		library.analyzeTrackFile(file, fileHash, true);
+	};
+
 	// Mirror external/MIDI/linked changes back onto UI controls without re-triggering listeners.
 	actionDispatcher.onActionPerformed = [this](const Control::Action& a) {
 		switch (a.id) {

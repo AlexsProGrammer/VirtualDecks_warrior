@@ -535,8 +535,12 @@ void DJAudioPlayer::resetCommonTrackState(const juce::URL& audioURL)
 {
 	loadedFileName  = audioURL.getFileName();
 	currentAudioURL = audioURL;
-	detectedBpm     = 0.0;
-	beatGrid        = BeatGrid();
+	detectedBpm               = 0.0;
+	detectedOffsetSecs        = 0.0;
+	detectedAltBpm            = 0.0;
+	detectedConfidence        = 0.0;
+	detectedDownbeatUncertain = false;
+	beatGrid                  = BeatGrid();
 	desiredPlaying.store(false, std::memory_order_release);
 	streamLoopInSecs.store(-1.0, std::memory_order_release);
 	streamLoopOutSecs.store(-1.0, std::memory_order_release);
@@ -839,5 +843,16 @@ void DJAudioPlayer::setBeatGrid(const BeatGrid& grid)
 	beatGrid = grid;
 	if (! isPlausibleBpm(beatGrid.bpm))
 		beatGrid.bpm = 0.0;
-	detectedBpm = beatGrid.bpm;
+	beatGrid.syncSingleSection();
+	// Plan 08 (H20): do NOT overwrite detectedBpm when applying a beat grid.
+}
+
+void DJAudioPlayer::setDetectedGrid(double bpm, double offsetSecs, double altBpm,
+                                    double confidence, bool downbeatUncertain)
+{
+	detectedBpm               = isPlausibleBpm(bpm) ? bpm : 0.0;
+	detectedOffsetSecs        = std::isfinite(offsetSecs) ? offsetSecs : 0.0;
+	detectedAltBpm            = isPlausibleBpm(altBpm) ? altBpm : 0.0;
+	detectedConfidence        = std::isfinite(confidence) ? juce::jlimit(0.0, 1.0, confidence) : 0.0;
+	detectedDownbeatUncertain = downbeatUncertain;
 }

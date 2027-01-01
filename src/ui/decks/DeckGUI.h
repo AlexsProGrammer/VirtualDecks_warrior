@@ -553,8 +553,30 @@ public:
 	/// Tap tempo button
 	juce::TextButton tapTempoBtn{ "TAP" };
 
+	/// Called when background BPM analysis finishes for any track (Plan 08: H19).
+	void onBpmAnalysisComplete(const juce::String& fileHash, const BpmResult& result);
+
+	/// Callback invoked when this deck needs a track analysed immediately (high priority).
+	std::function<void(const juce::File&, const juce::String&)> onRequestBpmAnalysis;
+
+	/// Called on the message thread when BPM/grid settings are saved/updated.
+	void resetManualBeatGrid();
+
 	/// Button to reset grid to detected values
 	juce::TextButton gridResetBtn{ "RESET" };
+
+	/// Button to set beat 1 offset at the current playhead position
+	juce::TextButton gridBeat1Btn{ "B1" };
+
+	/// Buttons to double / halve the current manual BPM
+	juce::TextButton gridDoubleBtn{ juce::String::fromUTF8("\xc3\x97" "2") };
+	juce::TextButton gridHalveBtn{ juce::String::fromUTF8("\xc3\xb7" "2") };
+
+	/// True while background BPM analysis is in flight for the loaded track
+	bool bpmAnalyzing = false;
+
+	/// True if the user edited text inside gridBpmEditor since last programmatic update
+	bool gridBpmEditorDirty = false;
 
 	/// Timestamps of tap tempo presses
 	std::vector<double> tapTimes;

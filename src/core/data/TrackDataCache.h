@@ -23,10 +23,42 @@ struct CuePoint {
 	float hue = 0.0f;
 };
 
+struct DetectedGridData {
+	/// Auto-detected BPM (0.0 if detection failed / not yet analysed)
+	double bpm = 0.0;
+
+	/// Auto-detected first-beat offset in seconds
+	double offsetSecs = 0.0;
+
+	/// Alternative half/double tempo candidate (0.0 if none)
+	double altBpm = 0.0;
+
+	/// Confidence of the detection (0.0 to 1.0)
+	double confidence = 0.0;
+
+	/// Analysis version that produced these values (0 for legacy cache files)
+	int version = 0;
+
+	/// True if the estimated bar start (beat 1 of 4) is uncertain
+	bool downbeatUncertain = false;
+};
+
+struct ManualGridData {
+	/// True if the user manually overrode BPM
+	bool hasBpm = false;
+	double bpm = 0.0;
+
+	/// True if the user manually overrode first-beat offset
+	bool hasOffset = false;
+	double offsetSecs = 0.0;
+
+	bool hasAny() const noexcept { return hasBpm || hasOffset; }
+};
+
 struct TrackData {
 	/// Current BPM analysis version. Bump when the detector improves so old
-	/// tracks are re-analysed once without wiping user cues/loops.
-	static constexpr int kAnalysisVersion = 1;
+	/// tracks are re-analysed once without wiping user cues/loops/manual grids.
+	static constexpr int kAnalysisVersion = 2;
 
 	/// Analysis version that produced detectedBpm (0 for legacy cache files).
 	int analysisVersion = 0;
@@ -37,8 +69,31 @@ struct TrackData {
 	/// Confidence of the detection (0.0 to 1.0)
 	double confidence = 0.0;
 
-	/// Beat grid (may contain manual overrides)
+	/// Separated detected grid metadata (H20)
+	DetectedGridData detected;
+
+	/// Optional manual grid overrides (H20)
+	ManualGridData manual;
+
+	/// Effective beat grid (manual values where present, otherwise detected)
 	BeatGrid beatGrid;
+
+	/// Recompute effective beatGrid from detected + manual overrides.
+	void resolveEffectiveBeatGrid()
+	{
+		beatGrid.bpm            = (manual.hasBpm && isPlausibleBpm(manual.bpm))
+		                          ? manual.bpm : (isPlausibleBpm(detected.bpm) ? detected.bpm : 0.0);
+		beatGrid.gridOffsetSecs = manual.hasOffset ? manual.offsetSecs : detected.offsetSecs;
+		beatGrid.isManualBpm    = manual.hasBpm;
+		beatGrid.isManualOffset = manual.hasOffset;
+		beatGrid.downbeatUncertain = manual.hasOffset ? false : detected.downbeatUncertain;
+		beatGrid.syncSingleSection();
+
+		// Keep legacy mirrors in sync
+		detectedBpm     = detected.bpm;
+		confidence      = detected.confidence;
+		analysisVersion = detected.version;
+	}
 
 	/// Per-track hot cue metadata.
 	std::array<CuePoint, 6> hotCues {};

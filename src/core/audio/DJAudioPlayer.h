@@ -158,6 +158,14 @@ public:
 	const BeatGrid& getBeatGrid() const;
 	void setBeatGrid(const BeatGrid& grid);
 
+	/// Store auto-detected grid metadata separately from manual overrides (H20).
+	void setDetectedGrid(double bpm, double offsetSecs, double altBpm = 0.0,
+	                     double confidence = 0.0, bool downbeatUncertain = false);
+	double getDetectedOffsetSecs() const { return detectedOffsetSecs; }
+	double getDetectedAltBpm() const     { return detectedAltBpm; }
+	double getDetectedConfidence() const { return detectedConfidence; }
+	bool   isDetectedDownbeatUncertain() const { return detectedDownbeatUncertain; }
+
 	//==============================================================================
 
 	/**
@@ -220,6 +228,10 @@ public:
 	std::atomic<bool>  clipping { false };
 
 	double detectedBpm = 0.0;
+	double detectedOffsetSecs = 0.0;
+	double detectedAltBpm = 0.0;
+	double detectedConfidence = 0.0;
+	bool   detectedDownbeatUncertain = false;
 	std::atomic<double> currentSpeedRatio { 1.0 };
 	BeatGrid beatGrid;
 

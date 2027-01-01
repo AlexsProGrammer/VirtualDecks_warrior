@@ -703,18 +703,28 @@ void Library::queueBpmAnalysis(std::vector<track>& tracks)
  * setTrackTitles() call per message-loop cycle (avoids N UI updates for N
  * tracks analyzed in quick succession).
  */
-void Library::bpmAnalysisComplete(const juce::String& fileHash, double bpm)
+void Library::analyzeTrackFile(const juce::File& audioFile, const juce::String& fileHash, bool highPriority)
 {
-	DBG("Library::bpmAnalysisComplete - hash=" + fileHash + " bpm=" + juce::String(bpm));
+	bpmAnalysisManager.analyzeTrack(audioFile, fileHash, highPriority);
+}
+
+void Library::bpmAnalysisComplete(const juce::String& fileHash, const BpmResult& result)
+{
+	const double bpm = result.bpm;
+	DBG("Library::bpmAnalysisComplete - hash=" + fileHash + " bpm=" + juce::String(bpm, 2));
 	bool updated = false;
 	for (auto& folder : trackFolders)
 	{
 		for (auto& t : folder.second)
 		{
-			if (t.fileHash == fileHash && t.bpm <= 0.0)
+			if (t.fileHash == fileHash)
 			{
-				t.bpm = bpm;
-				updated = true;
+				const double newVal = (bpm > 0.0) ? bpm : -1.0;
+				if (t.bpm <= 0.0 && t.bpm != newVal)
+				{
+					t.bpm = newVal;
+					updated = true;
+				}
 			}
 		}
 	}
@@ -740,6 +750,10 @@ void Library::bpmAnalysisComplete(const juce::String& fileHash, double bpm)
 			});
 		}
 	}
+
+	// Plan 08 (H19): notify decks so loaded tracks update immediately.
+	if (onBpmAnalysisComplete)
+		onBpmAnalysisComplete(fileHash, result);
 }
 
 //==============================================================================

@@ -9,12 +9,13 @@ BpmAnalysisManager::BpmAnalysisManager(juce::AudioFormatManager& formatManager, 
 
 BpmAnalysisManager::~BpmAnalysisManager()
 {
+	priorityPool.removeAllJobs(true, 10000);
 	threadPool.removeAllJobs(true, 10000);
 }
 
 //==============================================================================
 
-void BpmAnalysisManager::analyzeTrack(const juce::File& audioFile, const juce::String& fileHash)
+void BpmAnalysisManager::analyzeTrack(const juce::File& audioFile, const juce::String& fileHash, bool highPriority)
 {
 	if (fileHash.isEmpty() || !audioFile.existsAsFile())
 	{
@@ -22,12 +23,16 @@ void BpmAnalysisManager::analyzeTrack(const juce::File& audioFile, const juce::S
 		return;
 	}
 
-	DBG("BpmAnalysisManager::analyzeTrack - queuing: " + audioFile.getFileName() + " hash=" + fileHash);
+	DBG("BpmAnalysisManager::analyzeTrack - queuing: " + audioFile.getFileName() + " hash=" + fileHash + (highPriority ? " [PRIORITY]" : ""));
 
 	// All disk-touching pre-checks (cache lookup + TagLib metadata read)
 	// have moved into AnalysisJob::runJob so this call returns instantly
 	// and never blocks the UI thread on filesystem I/O.
-	threadPool.addJob(new AnalysisJob(*this, audioFile, fileHash), true);
+	auto* job = new AnalysisJob(*this, audioFile, fileHash);
+	if (highPriority)
+		priorityPool.addJob(job, true);
+	else
+		threadPool.addJob(job, true);
 }
 
 //==============================================================================
@@ -42,9 +47,9 @@ void BpmAnalysisManager::removeListener(Listener* listener)
 	listeners.remove(listener);
 }
 
-void BpmAnalysisManager::notifyListeners(const juce::String& fileHash, double bpm)
+void BpmAnalysisManager::notifyListeners(const juce::String& fileHash, const BpmResult& result)
 {
-	listeners.call([&](Listener& l) { l.bpmAnalysisComplete(fileHash, bpm); });
+	listeners.call([&](Listener& l) { l.bpmAnalysisComplete(fileHash, result); });
 }
 
 //==============================================================================
@@ -59,23 +64,25 @@ BpmAnalysisManager::AnalysisJob::AnalysisJob(BpmAnalysisManager& owner, const ju
 
 juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 {
-	// 1) Cache lookup (off-thread now). If this analysis version already ran
+	// 1) Cache lookup (off-thread). If this analysis version already ran
 	//    (even when BPM was 0), fast-path notify and exit so tracks without a
 	//    clear beat are analysed only once.
 	if (TrackDataCache::exists(fileHash))
 	{
 		TrackData cached = TrackDataCache::load(fileHash);
-		if (cached.analysisVersion >= TrackData::kAnalysisVersion)
+		if (cached.detected.version >= TrackData::kAnalysisVersion)
 		{
-			if (cached.detectedBpm > 0.0)
-			{
-				double bpm = cached.detectedBpm;
-				auto* mgr = &owner;
-				auto hash = fileHash;
-				juce::MessageManager::callAsync([mgr, hash, bpm]() {
-					mgr->notifyListeners(hash, bpm);
-				});
-			}
+			BpmResult res;
+			res.bpm               = cached.detected.bpm;
+			res.altBpm            = cached.detected.altBpm;
+			res.confidence        = cached.detected.confidence;
+			res.gridOffsetSecs    = cached.detected.offsetSecs;
+			res.downbeatUncertain = cached.detected.downbeatUncertain;
+			auto* mgr = &owner;
+			auto hash = fileHash;
+			juce::MessageManager::callAsync([mgr, hash, res]() {
+				mgr->notifyListeners(hash, res);
+			});
 			return jobHasFinished;
 		}
 	}
@@ -83,67 +90,60 @@ juce::ThreadPoolJob::JobStatus BpmAnalysisManager::AnalysisJob::runJob()
 	if (shouldExit())
 		return jobHasFinished;
 
-	// 2) Metadata pre-check (TagLib opens the file header; off-thread now).
-	double metadataBpm = BpmDetector::readBpmFromMetadata(audioFile.getFullPathName());
-	if (metadataBpm > 0.0)
-	{
-		TrackDataCache::updateAsync(fileHash, [metadataBpm](TrackData& data)
-		{
-			data.detectedBpm     = metadataBpm;
-			data.confidence      = 1.0;
-			data.analysisVersion = TrackData::kAnalysisVersion;
-			if (! data.beatGrid.isManualBpm)
-				data.beatGrid.bpm = metadataBpm;
-		});
-
-		auto* mgr = &owner;
-		auto hash = fileHash;
-		juce::MessageManager::callAsync([mgr, hash, metadataBpm]() {
-			mgr->notifyListeners(hash, metadataBpm);
-		});
-		return jobHasFinished;
-	}
-
-	if (shouldExit())
-		return jobHasFinished;
-
-	// 3) Full audio analysis fallback. Create a thread-local
-	// AudioFormatManager since the shared one is not thread-safe for
-	// concurrent createReaderFor() calls.
+	// 2) Full audio analysis (single pass over entire track for accurate BPM
+	//    and first-beat offset). If the audio detector finds nothing (e.g.
+	//    sparse intro / very quiet file), fall back to TagLib metadata BPM.
 	juce::AudioFormatManager localFormatManager;
 	localFormatManager.registerBasicFormats();
 
 	std::unique_ptr<juce::AudioFormatReader> reader(
 		localFormatManager.createReaderFor(audioFile));
 
-	if (reader == nullptr)
+	BpmResult bpmResult;
+	if (reader != nullptr)
+	{
+		bpmResult = BpmDetector::analyze(reader.get());
+		DBG("BpmAnalysisManager::AnalysisJob - result bpm=" + juce::String(bpmResult.bpm, 2)
+		    + " offset=" + juce::String(bpmResult.gridOffsetSecs, 3)
+		    + " confidence=" + juce::String(bpmResult.confidence, 2)
+		    + " for: " + audioFile.getFileName());
+	}
+	else
 	{
 		DBG("BpmAnalysisManager::AnalysisJob - no reader for: " + audioFile.getFileName());
-		return jobHasFinished;
 	}
 
-	BpmResult bpmResult = BpmDetector::analyze(reader.get());
-	DBG("BpmAnalysisManager::AnalysisJob - result bpm=" + juce::String(bpmResult.bpm) + " confidence=" + juce::String(bpmResult.confidence) + " for: " + audioFile.getFileName());
+	if (shouldExit())
+		return jobHasFinished;
 
-	// Merge into cache without wiping hot cues, loops, or manual BPM overrides.
-	const double bpm        = bpmResult.bpm;
-	const double confidence = bpmResult.confidence;
-	TrackDataCache::updateAsync(fileHash, [bpm, confidence](TrackData& data)
+	if (bpmResult.bpm <= 0.0)
 	{
-		data.detectedBpm     = bpm;
-		data.confidence      = confidence;
-		data.analysisVersion = TrackData::kAnalysisVersion;
-		if (! data.beatGrid.isManualBpm)
-			data.beatGrid.bpm = bpm;
+		const double metadataBpm = BpmDetector::readBpmFromMetadata(audioFile.getFullPathName());
+		if (metadataBpm > 0.0)
+		{
+			bpmResult.bpm        = metadataBpm;
+			bpmResult.confidence = 0.5;
+		}
+	}
+
+	// Merge into cache without wiping hot cues, loops, or manual overrides (H20).
+	TrackDataCache::updateAsync(fileHash, [bpmResult](TrackData& data)
+	{
+		data.detected.bpm               = bpmResult.bpm;
+		data.detected.offsetSecs        = bpmResult.gridOffsetSecs;
+		data.detected.altBpm            = bpmResult.altBpm;
+		data.detected.confidence        = bpmResult.confidence;
+		data.detected.version           = TrackData::kAnalysisVersion;
+		data.detected.downbeatUncertain = bpmResult.downbeatUncertain;
+		data.resolveEffectiveBeatGrid();
 	});
 
 	// Notify on message thread - capture by value since the job
 	// is deleted by the pool after runJob() returns.
-	double detectedBpm = bpmResult.bpm;
 	auto* mgr = &owner;
 	auto hash = fileHash;
-	juce::MessageManager::callAsync([mgr, hash, detectedBpm]() {
-		mgr->notifyListeners(hash, detectedBpm);
+	juce::MessageManager::callAsync([mgr, hash, bpmResult]() {
+		mgr->notifyListeners(hash, bpmResult);
 	});
 
 	return jobHasFinished;

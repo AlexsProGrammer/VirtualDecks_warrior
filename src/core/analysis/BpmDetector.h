@@ -3,38 +3,58 @@
 #include <JuceHeader.h>
 
 /**
- * Result of a BPM analysis run.
+ * Result of a BPM and beat-grid analysis run.
  */
 struct BpmResult {
-	/// Detected BPM (0.0 if detection failed)
+	/// Detected BPM (0.0 if detection failed / no steady beat)
 	double bpm = 0.0;
+
+	/// Alternative half/double tempo candidate (0.0 if none)
+	double altBpm = 0.0;
 
 	/// Confidence of the detection (0.0 to 1.0)
 	double confidence = 0.0;
+
+	/// Detected first-beat offset in seconds (in [0, 60/bpm))
+	double gridOffsetSecs = 0.0;
+
+	/// Estimated bar start (beat 1 of 4) offset in seconds
+	double downbeatOffsetSecs = 0.0;
+
+	/// True if the estimated bar start is low-confidence
+	bool downbeatUncertain = false;
 };
 
 /**
- * Multi-algorithm BPM detector.
+ * Single-pass spectral-flux BPM and beat-grid detector (Plan 08: H17, H18).
  *
- * Runs three complementary algorithms on multiple random segments of a track,
- * then uses clustering consensus to determine the most likely BPM.
- *
- * Algorithm 1: Bass energy onset + IOI histogram (kick-drum focused)
- * Algorithm 2: Autocorrelation of onset envelope (rhythmic pattern)
- * Algorithm 3: Differential rectified energy autocorrelation (full-band)
+ * 1. Mixes to mono and downsamples to ~11 kHz.
+ * 2. Computes full-band and bass-weighted spectral flux at ~5.8 ms hop size.
+ * 3. Finds coarse tempo via autocorrelation with a gentle 90-180 BPM prior.
+ * 4. Refines tempo across the whole track in 0.01 BPM steps using phase-folded
+ *    onset alignment (comparing half, same, and double tempo candidates).
+ * 5. Detects the first-beat offset in 1 ms steps with bass weighting and
+ *    attack walk-back, plus an uncertain-flagged bar downbeat estimate.
  */
 class BpmDetector {
 public:
 	/**
-	 * Analyse a full track and return the consensus BPM.
-	 *
-	 * Picks multiple random segments, runs all three algorithms on each,
-	 * and clusters the results to find the dominant tempo.
+	 * Analyse a full track and return the detected tempo and beat grid.
 	 *
 	 * @param reader AudioFormatReader for the track (caller owns it)
-	 * @return BpmResult with detected BPM and confidence
+	 * @return BpmResult with detected BPM, offset, alternative tempo, confidence
 	 */
 	static BpmResult analyze(juce::AudioFormatReader* reader);
+
+	/**
+	 * Analyse a mono sample buffer directly (useful for TrackBuffer and tests).
+	 *
+	 * @param monoSamples Pointer to mono float audio
+	 * @param numSamples  Number of samples
+	 * @param sampleRate  Sample rate in Hz
+	 * @return BpmResult with detected BPM, offset, alternative tempo, confidence
+	 */
+	static BpmResult analyzeSamples(const float* monoSamples, int numSamples, double sampleRate);
 
 	/**
 	 * Read BPM from audio file metadata via TagLib.
@@ -43,43 +63,4 @@ public:
 	 * @return BPM value, or 0.0 if not found in metadata
 	 */
 	static double readBpmFromMetadata(const juce::String& filePath);
-
-private:
-	/**
-	 * Bass energy onset detection with IOI histogram.
-	 * Bandpass-filters to 60-200 Hz, detects onsets, builds IOI histogram.
-	 *
-	 * @param samples Mono audio buffer
-	 * @param numSamples Number of samples
-	 * @param sampleRate Sample rate in Hz
-	 * @return Detected BPM or 0.0
-	 */
-	static double detectBassOnset(const float* samples, int numSamples, double sampleRate);
-
-	/**
-	 * Autocorrelation of onset envelope.
-	 * Computes RMS envelope then autocorrelates for tempo-range lags.
-	 *
-	 * @param samples Mono audio buffer
-	 * @param numSamples Number of samples
-	 * @param sampleRate Sample rate in Hz
-	 * @return Detected BPM or 0.0
-	 */
-	static double detectAutocorrelation(const float* samples, int numSamples, double sampleRate);
-
-	/**
-	 * Differential rectified energy with autocorrelation.
-	 * Full-band energy differences, half-wave rectified, then autocorrelated.
-	 *
-	 * @param samples Mono audio buffer
-	 * @param numSamples Number of samples
-	 * @param sampleRate Sample rate in Hz
-	 * @return Detected BPM or 0.0
-	 */
-	static double detectDifferentialEnergy(const float* samples, int numSamples, double sampleRate);
-
-	/**
-	 * Correct a BPM value into the 70-170 range by octave doubling/halving.
-	 */
-	static double octaveCorrect(double bpm);
 };

@@ -160,9 +160,11 @@ void PlaylistComponent::paintCell(juce::Graphics& g, int rowNumber, int columnId
 		else if (tableComponent.getHeader().getColumnName(columnId) == "BPM") {
 			double bpm = displayTrackTitles.at(rowNumber)->bpm;
 			if (bpm > 0.0)
-				g.drawText(juce::String(bpm, 1), 2, 0, width - 4, height, juce::Justification::centredLeft, true);
+				g.drawText(juce::String(bpm, 2), 2, 0, width - 4, height, juce::Justification::centredLeft, true);
+			else if (bpm < 0.0)
+				g.drawText("---", 2, 0, width - 4, height, juce::Justification::centredLeft, true);
 			else
-				g.drawText("...", 2, 0, width - 4, height, juce::Justification::centredLeft, true);
+				g.drawText(juce::String::fromUTF8("analysing\xe2\x80\xa6"), 2, 0, width - 4, height, juce::Justification::centredLeft, true);
 		}
 	}
 };
