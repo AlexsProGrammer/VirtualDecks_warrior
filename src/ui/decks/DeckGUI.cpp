@@ -160,8 +160,12 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	cuePointBtn.addMouseListener(&cuePointGuard, false);
 	jogWheelContainer.addAndMakeVisible(cuePointBtn);
 
-	// Per-deck queue widget. Click a row to jump to that track.
+	// Per-deck queue widget. Double-click or Enter loads and removes the entry.
 	queueWidget = std::make_unique<DeckQueue>(theme, [this](const track& t) { loadDeck(t); });
+	queueWidget->onQueueChanged = [this]() {
+		if (onQueueChanged)
+			onQueueChanged();
+	};
 	mixerContainer.addAndMakeVisible(*queueWidget);
 
 	speedSlider.setRange(0.5, 2.0);
@@ -1408,29 +1412,23 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		resetManualBeatGrid();
 	}
 
-	// Hot cue buttons (quantized for set and jump)
+	// Hot cue buttons (quantized for set and jump).
+	// Plan 11 (H34): removed the 14x14 "x" click zone; delete via Shift+click or right-click menu.
 	if (player->isLoaded()) {
-		for (auto& cue : cues) {
-			juce::TextButton* thisButton = cue;
-			if (button == thisButton) {
-				auto clickPos = juce::Desktop::getInstance().getMainMouseSource().getLastMouseDownPosition();
-				auto btnScreenBounds = thisButton->getScreenBounds();
-				auto localClick = clickPos - btnScreenBounds.getPosition().toFloat();
-
-				const int cueIdx = static_cast<int>(i);
-				const bool hasCue = (cueIdx >= 0 && cueIdx < Control::DeckController::kNumHotCues)
-				                 && deckController.getHotCues()[cueIdx].isSet();
-
-				// Check if "x" area was clicked (top-right 14x14)
-				bool xClicked = hasCue &&
-					localClick.getX() > thisButton->getWidth() - 14 &&
-					localClick.getY() < 14;
-
-				Control::Action a;
-				a.deck  = deckIndex;
-				a.index = cueIdx;
-				a.id    = xClicked ? Control::ActionId::HotCueClear : Control::ActionId::HotCue;
-				dispatchAction(a);
+		const bool shiftHeld = juce::ModifierKeys::currentModifiers.isShiftDown();
+		for (int i = 0; i < (int) cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
+			if (button == cues[(size_t) i]) {
+				const bool hasCue = deckController.getHotCues()[(size_t) i].isSet();
+				if (shiftHeld && hasCue) {
+					clearHotCue(i);
+				} else {
+					Control::Action a;
+					a.deck  = deckIndex;
+					a.index = i;
+					a.id    = Control::ActionId::HotCue;
+					dispatchAction(a);
+				}
+				break;
 			}
 		}
 	}
@@ -1633,6 +1631,7 @@ void DeckGUI::filesDropped(const juce::StringArray& files, int x, int y) {
  */
 void DeckGUI::timerCallback() {
 	player->reclaimRetiredBuffers();
+	waveformDisplay.setPlayingState(player->isPlaying());
 
 	if (player->getLoadingState() == DJAudioPlayer::LoadingState::Loading) {
 		const float prog = (audioEngine != nullptr) ? audioEngine->getLoadProgress(deckIndex) : 0.0f;
@@ -1816,6 +1815,30 @@ void DeckGUI::updateCueButtons()
  *
  */
 void DeckGUI::loadDeck(track track) {
+	// Plan 11 (H34): confirm before replacing a track that is currently playing.
+	if (lockPlayingDeck && player != nullptr && player->isPlaying()) {
+		juce::Component::SafePointer<DeckGUI> safeSelf(this);
+		const int deckNum = deckIndex + 1;
+		juce::AlertWindow::showOkCancelBox(
+			juce::AlertWindow::WarningIcon,
+			"Deck is playing",
+			"Deck " + juce::String(deckNum) + " is playing. Load anyway?",
+			"Load",
+			"Cancel",
+			this,
+			juce::ModalCallbackFunction::create([safeSelf, track](int result) {
+				if (result == 1) {
+					if (auto* self = safeSelf.getComponent())
+						self->performLoadDeck(track);
+				}
+			}));
+		return;
+	}
+
+	performLoadDeck(std::move(track));
+}
+
+void DeckGUI::performLoadDeck(track track) {
 	clearPendingAction();
 
 	// Notify sync manager BEFORE loading so any active sync involving this
@@ -1877,6 +1900,8 @@ void DeckGUI::finishLoadDeck() {
 	// Update current track identity early so async callbacks below can stale-guard against it.
 	currentTrackIdentity = t.identity;
 	currentFileHash = t.fileHash;
+	if (onTrackLoadedHistory)
+		onTrackLoadedHistory(currentTrackIdentity, currentFileHash);
 	trackDataLoaded = currentFileHash.isEmpty();
 	hotCueDirtyBeforeLoad.fill(false);
 	loopDirtyBeforeLoad = false;
@@ -2263,11 +2288,94 @@ void DeckGUI::clearHotCue(int index)
 	if (index < 0 || index >= Control::DeckController::kNumHotCues)
 		return;
 
+	const auto prev = deckController.getHotCues()[(size_t) index];
+	if (prev.isSet())
+	{
+		class ClearCueUndoAction : public juce::UndoableAction
+		{
+		public:
+			ClearCueUndoAction(DeckGUI& deckRef, int cueIdx, Control::CuePoint oldCue)
+				: deck(deckRef), index(cueIdx), previous(oldCue)
+			{}
+
+			bool perform() override
+			{
+				Control::Action a;
+				a.id = Control::ActionId::HotCueClear;
+				a.deck = deck.deckIndex;
+				a.index = index;
+				deck.dispatchAction(a);
+				return true;
+			}
+
+			bool undo() override
+			{
+				deck.deckController.setHotCueValue(index, previous.relativePos, previous.hue);
+				deck.saveHotCuesToCache();
+				return true;
+			}
+
+		private:
+			DeckGUI& deck;
+			int index;
+			Control::CuePoint previous;
+		};
+
+		hotCueUndoManager.beginNewTransaction("Remove hot cue");
+		hotCueUndoManager.perform(new ClearCueUndoAction(*this, index, prev));
+
+		if (onUndoNotification)
+			onUndoNotification("Hot cue removed");
+		return;
+	}
+
 	Control::Action a;
 	a.id = Control::ActionId::HotCueClear;
 	a.deck = deckIndex;
 	a.index = index;
 	dispatchAction(a);
+}
+
+bool DeckGUI::undoLastHotCueAction()
+{
+	return hotCueUndoManager.undo();
+}
+
+void DeckGUI::setOverviewClickJumpsWhilePlaying(bool jump)
+{
+	waveformDisplay.setClickJumpsWhilePlaying(jump);
+}
+
+bool DeckGUI::isDeckPlaying() const noexcept
+{
+	return player != nullptr && player->isPlaying();
+}
+
+double DeckGUI::getEffectiveBpm() const noexcept
+{
+	if (player == nullptr)
+		return 0.0;
+	const double baseBpm = player->getBeatGrid().bpm;
+	if (baseBpm <= 0.0)
+		return 0.0;
+	return baseBpm * speedSlider.getValue();
+}
+
+void DeckGUI::setQueueTracks(const std::vector<track>& tracks)
+{
+	if (queueWidget != nullptr)
+		queueWidget->setTracks(tracks);
+}
+
+std::vector<track> DeckGUI::getQueueTracks() const
+{
+	return (queueWidget != nullptr) ? queueWidget->getTracks() : std::vector<track>{};
+}
+
+void DeckGUI::setResolveQueueDragSource(std::function<track(const juce::var&)> fn)
+{
+	if (queueWidget != nullptr)
+		queueWidget->resolveDragSource = std::move(fn);
 }
 
 void DeckGUI::setStartAtFirstHotCue(bool value) noexcept

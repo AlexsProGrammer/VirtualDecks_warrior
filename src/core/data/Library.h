@@ -105,6 +105,58 @@ public:
   /// Remove a single track by absolute index. Persists asynchronously.
   void removeTrackAt(int folderIndex, int trackIndex);
 
+  /// Remove a single track with UndoManager support and UI toast notification (Plan 11, H34).
+  void removeTrackWithUndo(int folderIndex, int trackIndex);
+
+  /// Insert a track at the given index (used by UndoManager).
+  void insertTrackAt(int folderIndex, int trackIndex, const track& t);
+
+  /// Remove the given folder after confirming with the user if it contains tracks (Plan 11, H34).
+  void removeFolderWithConfirm(int folderIndex, juce::Component* parentComponent);
+
+  /// Restore a previously removed folder (used by UndoManager).
+  void restoreFolderAt(int folderIndex, const juce::String& folderName,
+                       const juce::String& folderId, const std::vector<track>& tracks);
+
+  /// Look up a track by identity across all folders. Returns true if found.
+  bool findTrackByIdentity(const juce::String& identity, int& outFolderIdx, int& outTrackIdx) const;
+
+  /// Look up a track by identity across all folders, returning an empty track if not found.
+  track findTrackByIdentity(const juce::String& identity) const;
+
+  /// Update a missing track's file location and re-enable it (Plan 11, H38).
+  void relocateTrack(int folderIndex, int trackIndex, const juce::File& newFile);
+
+  /// Cancel any currently running ingest job (Plan 11, H38).
+  void cancelCurrentIngest();
+
+  /// Kick off a background existence check for tracks in the specified folder (or all if -1).
+  void checkMissingFilesInBackground(int folderIndex = -1);
+
+  /// True if TrackDataCache contains saved data for this file hash.
+  static bool hasCachedTrackData(const juce::String& fileHash);
+
+  /// Access the library's UndoManager (Plan 11, H34).
+  juce::UndoManager& getUndoManager() noexcept { return undoManager; }
+
+  /// Undo the last library edit. Returns true if an action was undone.
+  bool undo();
+
+  /// Callback fired when a reversible action completes (e.g. "Track removed – Undo").
+  std::function<void(const juce::String& message)> onUndoNotification;
+
+  /// Summary of the most recent import operation (Plan 11, H38 / M15).
+  struct IngestSummary
+  {
+    int added = 0;
+    int skippedDuplicates = 0;
+    int unreadable = 0;
+    juce::StringArray details;
+  };
+
+  /// Callback fired on the message thread when an import finishes.
+  std::function<void(const IngestSummary& summary)> onIngestFinished;
+
   /// Listener interface fired when folder list or any folder's track list
   /// changes (folder added/removed/renamed, tracks added/removed/ingested).
   class Listener
@@ -361,13 +413,20 @@ private:
   class LibraryIngestJob;
   friend class LibraryIngestJob;
 
-  /**
-   * Enqueue an ingest job that scans "files" and appends the resulting
-   * tracks into trackFolders[targetFolderIndex]. If targetFolderIndex == -1
-   * the tracks are gathered under a brand-new folder named "newFolderName".
-   *
-   * Safe to call from the message thread only.
-   */
+  /// Undo manager for reversible library edits (Plan 11, H34).
+  juce::UndoManager undoManager;
+
+  /// Read artist, title, album, genre, and key metadata tags using TagLib.
+  static void readTagMetadata(const juce::File& audioFile, track& outTrack);
+
+  /// Background backfill of missing tag metadata for existing library tracks.
+  void startTagBackfillJob();
+
+  /// Enqueue an ingest job that scans "files" and appends the resulting
+  /// tracks into trackFolders[targetFolderIndex]. If targetFolderIndex == -1
+  /// the tracks are gathered under a brand-new folder named "newFolderName".
+  ///
+  /// Safe to call from the message thread only.
   void enqueueIngest(juce::Array<juce::File> files,
                      int targetFolderIndex,
                      juce::String newFolderName);
@@ -380,7 +439,9 @@ private:
                           int processedCount,
                           int totalCount,
                           juce::String currentFileName,
-                          bool isFinalBatch);
+                          bool isFinalBatch,
+                          int unreadableCount = 0,
+                          juce::StringArray unreadableDetails = {});
 
   //==============================================================================
   // Async XML persistence (Phase 2.5)
@@ -412,6 +473,9 @@ private:
 
   void addIngestProgressListener   (IngestProgressListener* l) { ingestListeners.add(l); }
   void removeIngestProgressListener(IngestProgressListener* l) { ingestListeners.remove(l); }
+
+  /// Cumulative counters for the active ingest batch (message thread only).
+  IngestSummary currentIngestSummary;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Library)
 };

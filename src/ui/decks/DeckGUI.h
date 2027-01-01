@@ -74,6 +74,41 @@ public:
 	/// Append a track to this deck's queue (no playback change).
 	void enqueueTrack(const track& t);
 
+	// ── Plan 11 safe loading, queue persistence, and session status ───────────
+
+	/// Enable/disable confirmation before loading onto a playing deck (H34).
+	void setLockPlayingDeck(bool lock) noexcept { lockPlayingDeck = lock; }
+
+	/// Configure whether single-clicking the overview waveform jumps while playing.
+	void setOverviewClickJumpsWhilePlaying(bool jump);
+
+	/// Return true if this deck is currently playing audio.
+	bool isDeckPlaying() const noexcept;
+
+	/// Return current effective BPM (track BPM * speed ratio), or 0 if unknown.
+	double getEffectiveBpm() const noexcept;
+
+	/// Return the currently loaded track's file hash (empty if none).
+	juce::String getCurrentFileHash() const { return currentFileHash; }
+
+	/// Return the currently loaded track's identity (empty if none).
+	juce::String getCurrentTrackIdentity() const { return currentTrackIdentity; }
+
+	/// Queue persistence helpers (Plan 11, step 2).
+	void setQueueTracks(const std::vector<track>& tracks);
+	std::vector<track> getQueueTracks() const;
+	void setResolveQueueDragSource(std::function<track(const juce::var&)> fn);
+	std::function<void()> onQueueChanged;
+
+	/// Fired when a track finishes loading (identity, fileHash) for session history markers.
+	std::function<void(const juce::String& identity, const juce::String& fileHash)> onTrackLoadedHistory;
+
+	/// Fired when a hot cue is deleted so the host can display an Undo toast.
+	std::function<void(const juce::String& message)> onUndoNotification;
+
+	/// Undo the last hot cue deletion on this deck.
+	bool undoLastHotCueAction();
+
 	/// Optional callback fired when the user clicks the deck's load button.
 	/// Wired by MainComponent to open the appropriate sidebar. If unset, the
 	/// load button is a no-op.
@@ -293,6 +328,15 @@ public:
 
 	/// Whether the deck should start at the first hot cue on load.
 	bool startAtFirstHotCueSetting = false;
+
+	/// Plan 11 (H34): confirm before loading onto a playing deck.
+	bool lockPlayingDeck = true;
+
+	/// Plan 11 (H34): UndoManager for hot cue deletions.
+	juce::UndoManager hotCueUndoManager;
+
+	/// Internal helper that performs the actual deck load without lock confirmation.
+	void performLoadDeck(track track);
 
 	//==============================================================================
 

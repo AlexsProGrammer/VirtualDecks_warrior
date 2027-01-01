@@ -53,6 +53,10 @@ public:
 	/// Open the requested tab (0 = General, 1 = Audio, 2 = MIDI, 3 = Keyboard).
 	void showTab(int tabIndex);
 
+	/// Optional callbacks for Plan 11 safe-loading toggles.
+	std::function<void(bool)> onLockPlayingDeckChanged;
+	std::function<void(bool)> onOverviewClickJumpsChanged;
+
 	void paint(juce::Graphics& g) override;
 	void resized() override;
 
@@ -96,6 +100,8 @@ private:
 	juce::Slider headphoneVolSlider;
 	juce::ToggleButton startAtFirstHotCueToggle{ "Move loaded track playhead to first saved hot cue" };
 	juce::ToggleButton muteOnCuePreviewToggle{ "Mute deck on master while CUE is held" };
+	juce::ToggleButton lockPlayingDeckToggle{ "Lock playing deck (confirm before loading a new track)" };
+	juce::ToggleButton overviewClickJumpsToggle{ "Single click on overview waveform jumps while playing" };
 	juce::ToggleButton useOutputs34Toggle{ "Headphones on outputs 3/4 (recommended, shared clock)" };
 	juce::TextButton testHeadphonesBtn{ "Test headphones" };
 

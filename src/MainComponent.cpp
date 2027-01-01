@@ -77,8 +77,113 @@ MainComponent::MainComponent()
 	sidebar2 = std::make_unique<DeckLibrarySidebar>(library, UI::deck2Accent, 1,
 	                                                std::move(loadCb2), std::move(queueCb2), std::move(closeCb2));
 
+	// Plan 11 (H33): mini transport strip controls on each sidebar control the covered deck.
+	sidebar1->onDeckPlayToggle = [this]() { deckGUI1.triggerPlayStop(); };
+	sidebar1->onDeckCueTrigger = [this]() { startCuePreview(0); stopCuePreview(0); };
+	sidebar1->getReferenceBpm  = [this]() {
+		if (deckGUI2.isDeckPlaying()) return deckGUI2.getEffectiveBpm();
+		if (deckGUI1.isDeckPlaying()) return deckGUI1.getEffectiveBpm();
+		return deckGUI2.getEffectiveBpm();
+	};
+	sidebar1->onUndoRequested = [this]() {
+		if (lastUndoWasLibrary) library.undo();
+		else (lastUndoDeckIndex == 1 ? deckGUI2 : deckGUI1).undoLastHotCueAction();
+		undoToastLabel.setVisible(false);
+		undoToastBtn.setVisible(false);
+	};
+
+	sidebar2->onDeckPlayToggle = [this]() { deckGUI2.triggerPlayStop(); };
+	sidebar2->onDeckCueTrigger = [this]() { startCuePreview(1); stopCuePreview(1); };
+	sidebar2->getReferenceBpm  = [this]() {
+		if (deckGUI1.isDeckPlaying()) return deckGUI1.getEffectiveBpm();
+		if (deckGUI2.isDeckPlaying()) return deckGUI2.getEffectiveBpm();
+		return deckGUI1.getEffectiveBpm();
+	};
+	sidebar2->onUndoRequested = [this]() {
+		if (lastUndoWasLibrary) library.undo();
+		else (lastUndoDeckIndex == 1 ? deckGUI2 : deckGUI1).undoLastHotCueAction();
+		undoToastLabel.setVisible(false);
+		undoToastBtn.setVisible(false);
+	};
+
 	addChildComponent(*sidebar1);
 	addChildComponent(*sidebar2);
+
+	// Plan 11 (M23): resolve drag payloads from library sidebars by track identity.
+	auto dragResolver = [this](const juce::var& desc) { return resolveLibraryDragSource(desc); };
+	deckGUI1.setResolveQueueDragSource(dragResolver);
+	deckGUI2.setResolveQueueDragSource(dragResolver);
+
+	// Plan 11 (step 2): persist deck queues when modified.
+	deckGUI1.onQueueChanged = [this]() { saveDeckQueue(0); };
+	deckGUI2.onQueueChanged = [this]() { saveDeckQueue(1); };
+
+	// Plan 11 (H38): track session history for library badges.
+	auto historyCb = [this](const juce::String&, const juce::String& fileHash) {
+		if (fileHash.isNotEmpty())
+			playedTrackHashes.insert(fileHash.toStdString());
+		if (sidebar1 != nullptr)
+			sidebar1->setSessionMarkers(deckGUI1.getCurrentTrackIdentity(),
+			                            deckGUI2.getCurrentTrackIdentity(),
+			                            playedTrackHashes);
+		if (sidebar2 != nullptr)
+			sidebar2->setSessionMarkers(deckGUI1.getCurrentTrackIdentity(),
+			                            deckGUI2.getCurrentTrackIdentity(),
+			                            playedTrackHashes);
+	};
+	deckGUI1.onTrackLoadedHistory = historyCb;
+	deckGUI2.onTrackLoadedHistory = historyCb;
+
+	// Plan 11 (H34): undo toast notification for library & hot cue deletes.
+	undoToastLabel.setJustificationType(juce::Justification::centredLeft);
+	undoToastLabel.setColour(juce::Label::backgroundColourId, UI::bgCard.brighter(0.15f));
+	undoToastLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+	undoToastLabel.setFont(juce::Font(juce::FontOptions{ 12.5f }).boldened());
+	undoToastLabel.setVisible(false);
+	addChildComponent(undoToastLabel);
+
+	undoToastBtn.setColour(juce::TextButton::buttonColourId, UI::deck1Accent.withAlpha(0.9f));
+	undoToastBtn.setColour(juce::TextButton::textColourOffId, juce::Colours::black);
+	undoToastBtn.setVisible(false);
+	undoToastBtn.onClick = [this]() {
+		if (lastUndoWasLibrary)
+			library.undo();
+		else
+			(lastUndoDeckIndex == 1 ? deckGUI2 : deckGUI1).undoLastHotCueAction();
+		undoToastLabel.setVisible(false);
+		undoToastBtn.setVisible(false);
+	};
+	addChildComponent(undoToastBtn);
+
+	library.onUndoNotification = [this](const juce::String& msg) {
+		showUndoToast(msg, true, 0);
+	};
+	deckGUI1.onUndoNotification = [this](const juce::String& msg) {
+		showUndoToast(msg, false, 0);
+	};
+	deckGUI2.onUndoNotification = [this](const juce::String& msg) {
+		showUndoToast(msg, false, 1);
+	};
+
+	// Plan 11 (H38 / M15): report import result summary.
+	library.onIngestFinished = [this](const Library::IngestSummary& summary) {
+		if (summary.added == 0 && summary.skippedDuplicates == 0 && summary.unreadable == 0)
+			return;
+		juce::String msg = juce::String(summary.added) + " added, "
+		                 + juce::String(summary.skippedDuplicates) + " already there, "
+		                 + juce::String(summary.unreadable) + " unreadable";
+		if (! summary.details.isEmpty())
+		{
+			msg += "\n\nUnreadable files:\n";
+			for (const auto& d : summary.details)
+				msg += " - " + d + "\n";
+		}
+		juce::AlertWindow::showMessageBoxAsync(
+			summary.unreadable > 0 ? juce::MessageBoxIconType::WarningIcon
+			                       : juce::MessageBoxIconType::InfoIcon,
+			"Import complete",
+			msg);
+	};
 
 	deckGUI1.onLoadButtonClicked = [this](int) { openSidebar(0); };
 	deckGUI2.onLoadButtonClicked = [this](int) { openSidebar(1); };
@@ -137,8 +242,14 @@ MainComponent::MainComponent()
 	audioEngine.setMuteMasterOnCuePreview(savedMuteOnCuePreview);
 	audioEngine.setUseOutputs34ForHeadphones(savedUseOutputs34);
 	audioEngine.setCrossfaderCurve((AudioEngine::CrossfaderCurve) savedCrossfaderCurve);
+	const bool savedLockPlayingDeck = AppSettings::loadLockPlayingDeck();
+	const bool savedOverviewClickJumps = AppSettings::loadOverviewClickJumpsWhilePlaying();
 	deckGUI1.setStartAtFirstHotCue(startAtFirstHotCueSetting);
 	deckGUI2.setStartAtFirstHotCue(startAtFirstHotCueSetting);
+	deckGUI1.setLockPlayingDeck(savedLockPlayingDeck);
+	deckGUI2.setLockPlayingDeck(savedLockPlayingDeck);
+	deckGUI1.setOverviewClickJumpsWhilePlaying(savedOverviewClickJumps);
+	deckGUI2.setOverviewClickJumpsWhilePlaying(savedOverviewClickJumps);
 
 	// Main mixer column headphone controls (volume & cue/master mix).
 	cueMixSlider.setRange(0.0, 1.0, 0.0);
@@ -252,7 +363,22 @@ MainComponent::MainComponent()
 		startAtFirstHotCueSetting,
 		savedMuteOnCuePreview,
 		savedUseOutputs34);
+	settingsPanel->onLockPlayingDeckChanged = [this](bool locked) {
+		deckGUI1.setLockPlayingDeck(locked);
+		deckGUI2.setLockPlayingDeck(locked);
+	};
+	settingsPanel->onOverviewClickJumpsChanged = [this](bool jump) {
+		deckGUI1.setOverviewClickJumpsWhilePlaying(jump);
+		deckGUI2.setOverviewClickJumpsWhilePlaying(jump);
+	};
 	addChildComponent(*settingsPanel);
+
+	// Plan 11 (step 2): offer to restore non-empty saved queues on next message tick.
+	juce::Component::SafePointer<MainComponent> safeQueueInit(this);
+	juce::MessageManager::callAsync([safeQueueInit]() {
+		if (auto* self = safeQueueInit.getComponent())
+			self->offerRestoreSavedQueues();
+	});
 
 	updateHeadphoneDeviceStatus();
 
@@ -737,46 +863,74 @@ void MainComponent::resized()
 	auto fitSidebar = [this](DeckLibrarySidebar* s, int idx)
 	{
 		if (s == nullptr) return;
-		if (s->isVisible())
+		if (sidebarOpen[idx])
 			s->setBounds(sidebarOpenBounds(idx));
 		else
 			s->setBounds(sidebarClosedBounds(idx));
 	};
 	fitSidebar(sidebar1.get(), 0);
 	fitSidebar(sidebar2.get(), 1);
+
+	// ── Undo toast bar (bottom centre) ────────────────────────────────────────
+	const int toastW = juce::jmin(360, getWidth() - 40);
+	const int toastH = 34;
+	const int toastX = (getWidth() - toastW) / 2;
+	const int toastY = getHeight() - toastH - 14;
+	undoToastLabel.setBounds(toastX, toastY, toastW, toastH);
+	undoToastBtn.setBounds(toastX + toastW - 72, toastY + 4, 66, toastH - 8);
 }
 
 //==============================================================================
 
 juce::Rectangle<int> MainComponent::sidebarOpenBounds(int deckIndex) const
 {
-	const int w = getWidth() / 2;
-	const int h = getHeight();
-	// Deck 0 (left) → sidebar opens on the RIGHT half. Deck 1 (right) → LEFT half.
+	// Plan 11 (H33): open over the target deck (deck 1 left, deck 2 right),
+	// keeping the mixer column (200 px) and the opposite deck visible, starting
+	// below the zoomed waveforms.
+	constexpr int kZoomBaseH       = 75;
+	constexpr int kZoomGrowDivisor = 32;
+	constexpr int kDeckBaseY       = 150;
+	constexpr int kDeckGrowDivisor = 16;
+	constexpr int kMixerW          = 200;
+	juce::ignoreUnused(kZoomBaseH, kZoomGrowDivisor);
+
+	const int deckY = kDeckBaseY + getHeight() / kDeckGrowDivisor;
+	const int w = juce::jmax(220, (getWidth() - kMixerW) / 2);
+	const int h = juce::jmax(100, getHeight() - deckY);
+
 	if (deckIndex == 0)
-		return { getWidth() - w, 0, w, h };
-	return { 0, 0, w, h };
+		return { 0, deckY, w, h };
+	return { getWidth() - w, deckY, w, h };
 }
 
 juce::Rectangle<int> MainComponent::sidebarClosedBounds(int deckIndex) const
 {
-	const int w = getWidth() / 2;
-	const int h = getHeight();
+	constexpr int kDeckBaseY       = 150;
+	constexpr int kDeckGrowDivisor = 16;
+	constexpr int kMixerW          = 200;
+
+	const int deckY = kDeckBaseY + getHeight() / kDeckGrowDivisor;
+	const int w = juce::jmax(220, (getWidth() - kMixerW) / 2);
+	const int h = juce::jmax(100, getHeight() - deckY);
+
 	if (deckIndex == 0)
-		return { getWidth(), 0, w, h };   // off-screen right
-	return { -w, 0, w, h };               // off-screen left
+		return { -w, deckY, w, h };       // off-screen left
+	return { getWidth(), deckY, w, h };   // off-screen right
 }
 
 void MainComponent::openSidebar(int deckIndex)
 {
+	if (deckIndex != 0 && deckIndex != 1) return;
 	DeckLibrarySidebar* target = (deckIndex == 0 ? sidebar1.get() : sidebar2.get());
 	DeckLibrarySidebar* other  = (deckIndex == 0 ? sidebar2.get() : sidebar1.get());
 	if (target == nullptr) return;
 
 	// Mutual exclusion: close the peer first.
-	if (other != nullptr && other->isVisible())
-		closeSidebar(deckIndex == 0 ? 1 : 0);
+	const int otherIdx = (deckIndex == 0) ? 1 : 0;
+	if (other != nullptr && sidebarOpen[otherIdx])
+		closeSidebar(otherIdx);
 
+	sidebarOpen[deckIndex] = true;
 	target->setBounds(sidebarClosedBounds(deckIndex));
 	target->setVisible(true);
 	target->toFront(false);
@@ -786,16 +940,22 @@ void MainComponent::openSidebar(int deckIndex)
 
 void MainComponent::closeSidebar(int deckIndex)
 {
+	if (deckIndex != 0 && deckIndex != 1) return;
 	DeckLibrarySidebar* target = (deckIndex == 0 ? sidebar1.get() : sidebar2.get());
-	if (target == nullptr || ! target->isVisible()) return;
+	if (target == nullptr || ! sidebarOpen[deckIndex]) return;
 
+	sidebarOpen[deckIndex] = false;
 	juce::Desktop::getInstance().getAnimator().animateComponent(
 		target, sidebarClosedBounds(deckIndex), 1.0f, 220, false, 1.0, 0.0);
 
-	// Defer hiding until the slide-out finishes.
-	juce::Component::SafePointer<DeckLibrarySidebar> safe(target);
-	juce::Timer::callAfterDelay(240, [safe]() {
-		if (auto* s = safe.getComponent()) s->setVisible(false);
+	// Plan 11 (H33): check isOpen flag before hiding so rapid reopen never disappears.
+	juce::Component::SafePointer<MainComponent> safeSelf(this);
+	juce::Timer::callAfterDelay(240, [safeSelf, deckIndex]() {
+		auto* self = safeSelf.getComponent();
+		if (self == nullptr) return;
+		if (self->sidebarOpen[deckIndex]) return;
+		auto* s = (deckIndex == 0 ? self->sidebar1.get() : self->sidebar2.get());
+		if (s != nullptr) s->setVisible(false);
 	});
 }
 
@@ -815,8 +975,9 @@ juce::Rectangle<int> MainComponent::settingsPanelClosedBounds() const
 void MainComponent::openSettings()
 {
 	if (settingsPanel == nullptr) return;
-	if (settingsPanel->isVisible()) return;
+	if (settingsOpen) return;
 
+	settingsOpen = true;
 	settingsPanel->setBounds(settingsPanelClosedBounds());
 	settingsPanel->setVisible(true);
 	settingsPanel->toFront(false);
@@ -826,14 +987,18 @@ void MainComponent::openSettings()
 
 void MainComponent::closeSettings()
 {
-	if (settingsPanel == nullptr || !settingsPanel->isVisible()) return;
+	if (settingsPanel == nullptr || ! settingsOpen) return;
 
+	settingsOpen = false;
 	juce::Desktop::getInstance().getAnimator().animateComponent(
 		settingsPanel.get(), settingsPanelClosedBounds(), 1.0f, 220, false, 1.0, 0.0);
 
-	juce::Component::SafePointer<SettingsPanel> safe(settingsPanel.get());
-	juce::Timer::callAfterDelay(240, [safe]() {
-		if (auto* p = safe.getComponent()) p->setVisible(false);
+	// Plan 11 (H33): check settingsOpen flag before hiding so rapid reopen never disappears.
+	juce::Component::SafePointer<MainComponent> safeSelf(this);
+	juce::Timer::callAfterDelay(240, [safeSelf]() {
+		auto* self = safeSelf.getComponent();
+		if (self == nullptr || self->settingsOpen) return;
+		if (self->settingsPanel != nullptr) self->settingsPanel->setVisible(false);
 	});
 }
 
@@ -987,6 +1152,27 @@ void MainComponent::timerCallback()
 	midiMapper.flushPendingJog();
 
 	const double nowMs = juce::Time::getMillisecondCounterHiRes();
+
+	// Auto-hide undo toast bar after 8 seconds.
+	if (undoToastLabel.isVisible() && nowMs >= undoToastExpireMs)
+	{
+		undoToastLabel.setVisible(false);
+		undoToastBtn.setVisible(false);
+	}
+
+	// Keep covered-deck mini transport bars synced while a sidebar is open.
+	if (sidebarOpen[0] && sidebar1 != nullptr)
+	{
+		auto& p0 = audioEngine.getPlayer(0);
+		const double posSecs = p0.getPositionRelative() * p0.getLengthInSeconds();
+		sidebar1->updateCoveredDeckStatus(p0.isPlaying(), juce::String(track::getLengthString(posSecs, false)));
+	}
+	if (sidebarOpen[1] && sidebar2 != nullptr)
+	{
+		auto& p1 = audioEngine.getPlayer(1);
+		const double posSecs = p1.getPositionRelative() * p1.getLengthInSeconds();
+		sidebar2->updateCoveredDeckStatus(p1.isPlaying(), juce::String(track::getLengthString(posSecs, false)));
+	}
 	const bool blinkOn = ((static_cast<int64_t>(nowMs) / 250) % 2) == 0; // ~2 Hz blink
 
 	const auto activeOutputId = midiMapper.getActiveOutputDeviceIdentifier();
@@ -1220,9 +1406,117 @@ void MainComponent::focusLost(FocusChangeType)
 
 int MainComponent::getOpenSidebarIndex() const noexcept
 {
-	if (sidebar1 != nullptr && sidebar1->isVisible()) return 0;
-	if (sidebar2 != nullptr && sidebar2->isVisible()) return 1;
+	if (sidebarOpen[0]) return 0;
+	if (sidebarOpen[1]) return 1;
 	return -1;
+}
+
+bool MainComponent::isAnyDeckPlaying() const noexcept
+{
+	return deckGUI1.isDeckPlaying() || deckGUI2.isDeckPlaying();
+}
+
+void MainComponent::showUndoToast(const juce::String& message, bool isLibrary, int deckIdx)
+{
+	lastUndoWasLibrary = isLibrary;
+	lastUndoDeckIndex = deckIdx;
+	undoToastLabel.setText("  " + message + " \u2013 Undo", juce::dontSendNotification);
+	undoToastLabel.setVisible(true);
+	undoToastBtn.setVisible(true);
+	undoToastLabel.toFront(false);
+	undoToastBtn.toFront(false);
+	undoToastExpireMs = juce::Time::getMillisecondCounterHiRes() + 8000.0;
+}
+
+track MainComponent::resolveLibraryDragSource(const juce::var& description) const
+{
+	const juce::String desc = description.toString();
+	if (desc.isEmpty())
+		return {};
+
+	const auto parts = juce::StringArray::fromTokens(desc, "|", "");
+	if (parts.size() >= 3)
+	{
+		const juce::String identity = parts[2];
+		if (identity.isNotEmpty())
+		{
+			track found = library.findTrackByIdentity(identity);
+			if (found.identity.isNotEmpty())
+				return found;
+		}
+		const int folderIdx = parts[0].getIntValue();
+		const int trackIdx  = parts[1].getIntValue();
+		return library.getTrack(folderIdx, trackIdx);
+	}
+	return {};
+}
+
+void MainComponent::saveDeckQueue(int deckIndex)
+{
+	const auto tracks = (deckIndex == 0) ? deckGUI1.getQueueTracks() : deckGUI2.getQueueTracks();
+	juce::StringArray ids, urls, titles, hashes;
+	juce::Array<double> lengths, bpms;
+	for (const auto& t : tracks)
+	{
+		ids.add(t.identity);
+		urls.add(t.url.toString(false));
+		titles.add(t.title);
+		lengths.add(t.lengthInSeconds);
+		hashes.add(t.fileHash);
+		bpms.add(t.bpm);
+	}
+	AppSettings::saveQueueState(deckIndex, ids, urls, titles, lengths, hashes, bpms);
+}
+
+void MainComponent::offerRestoreSavedQueues()
+{
+	std::vector<track> q0, q1;
+	auto loadOne = [](int idx, std::vector<track>& out) {
+		juce::StringArray ids, urls, titles, hashes;
+		juce::Array<double> lengths, bpms;
+		const int n = AppSettings::loadQueueState(idx, ids, urls, titles, lengths, hashes, bpms);
+		for (int i = 0; i < n; ++i)
+		{
+			track t;
+			t.identity = ids[i];
+			t.url = juce::URL(urls[i]);
+			t.title = titles[i];
+			t.lengthInSeconds = lengths[i];
+			t.fileHash = hashes[i];
+			t.bpm = bpms[i];
+			out.push_back(std::move(t));
+		}
+	};
+	loadOne(0, q0);
+	loadOne(1, q1);
+	if (q0.empty() && q1.empty())
+		return;
+
+	const int total = (int) (q0.size() + q1.size());
+	juce::Component::SafePointer<MainComponent> safe(this);
+	juce::AlertWindow::showOkCancelBox(
+		juce::AlertWindow::QuestionIcon,
+		"Restore queue",
+		"Restore " + juce::String(total) + " queued track" + (total == 1 ? "" : "s")
+		    + " from your last session?",
+		"Restore",
+		"Clear",
+		this,
+		juce::ModalCallbackFunction::create([safe, q0 = std::move(q0), q1 = std::move(q1)](int result) {
+			auto* self = safe.getComponent();
+			if (self == nullptr)
+				return;
+			if (result == 1)
+			{
+				self->deckGUI1.setQueueTracks(q0);
+				self->deckGUI2.setQueueTracks(q1);
+			}
+			else
+			{
+				self->saveDeckQueue(0);
+				self->saveDeckQueue(1);
+			}
+		}));
 }
 
 void MainComponent::updateShortcutTooltips()
@@ -1292,7 +1586,7 @@ void MainComponent::handleGlobalShortcut(Control::ShortcutId id)
 		}
 		case S::Global_ClosePanel:
 		{
-			if (settingsPanel != nullptr && settingsPanel->isVisible())
+			if (settingsOpen)
 				closeSettings();
 			else
 			{
@@ -1304,7 +1598,7 @@ void MainComponent::handleGlobalShortcut(Control::ShortcutId id)
 		}
 		case S::Global_OpenSettings:
 		{
-			if (settingsPanel != nullptr && settingsPanel->isVisible())
+			if (settingsOpen)
 				closeSettings();
 			else
 				openSettings();

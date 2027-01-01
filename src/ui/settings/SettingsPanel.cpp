@@ -47,6 +47,8 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	generalPanel.addAndMakeVisible(generalHeaderLabel);
 	generalPanel.addAndMakeVisible(startAtFirstHotCueToggle);
 	generalPanel.addAndMakeVisible(muteOnCuePreviewToggle);
+	generalPanel.addAndMakeVisible(lockPlayingDeckToggle);
+	generalPanel.addAndMakeVisible(overviewClickJumpsToggle);
 
 	generalHeaderLabel.setFont(juce::Font(juce::FontOptions{ 13.0f }).boldened());
 	generalHeaderLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -167,6 +169,26 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 		AppSettings::saveMuteMasterOnCuePreview(on);
 		if (muteOnCuePreviewCallback)
 			muteOnCuePreviewCallback(on);
+	};
+
+	lockPlayingDeckToggle.setToggleState(AppSettings::loadLockPlayingDeck(), juce::dontSendNotification);
+	lockPlayingDeckToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white);
+	lockPlayingDeckToggle.onClick = [this]
+	{
+		const bool on = lockPlayingDeckToggle.getToggleState();
+		AppSettings::saveLockPlayingDeck(on);
+		if (onLockPlayingDeckChanged)
+			onLockPlayingDeckChanged(on);
+	};
+
+	overviewClickJumpsToggle.setToggleState(AppSettings::loadOverviewClickJumpsWhilePlaying(), juce::dontSendNotification);
+	overviewClickJumpsToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white);
+	overviewClickJumpsToggle.onClick = [this]
+	{
+		const bool on = overviewClickJumpsToggle.getToggleState();
+		AppSettings::saveOverviewClickJumpsWhilePlaying(on);
+		if (onOverviewClickJumpsChanged)
+			onOverviewClickJumpsChanged(on);
 	};
 
 	closeButton.setColour(juce::TextButton::buttonColourId,
@@ -305,9 +327,13 @@ void SettingsPanel::resized()
 		generalHeaderLabel.setBounds(16, 16, generalArea.getWidth() - 32, 24);
 		startAtFirstHotCueToggle.setBounds(16, 50, generalArea.getWidth() - 32, 28);
 		muteOnCuePreviewToggle.setBounds(16, 84, generalArea.getWidth() - 32, 28);
+		lockPlayingDeckToggle.setBounds(16, 118, generalArea.getWidth() - 32, 28);
+		overviewClickJumpsToggle.setBounds(16, 152, generalArea.getWidth() - 32, 28);
 		generalHeaderLabel.setVisible(true);
 		startAtFirstHotCueToggle.setVisible(true);
 		muteOnCuePreviewToggle.setVisible(true);
+		lockPlayingDeckToggle.setVisible(true);
+		overviewClickJumpsToggle.setVisible(true);
 	}
 
 	if (audioPanel.isVisible()) {

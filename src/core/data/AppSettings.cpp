@@ -13,6 +13,11 @@ namespace
 	static constexpr const char* kCueMasterMixAttr           = "cueMasterMix";
 	static constexpr const char* kMuteMasterOnCuePreviewAttr = "muteMasterOnCuePreview";
 	static constexpr const char* kUseOutputs34Attr           = "useOutputs34ForHeadphones";
+	static constexpr const char* kLockPlayingDeckAttr        = "lockPlayingDeck";
+	static constexpr const char* kOverviewClickJumpsAttr     = "overviewClickJumpsWhilePlaying";
+	static constexpr const char* kLibrarySortColumnAttr      = "librarySortColumn";
+	static constexpr const char* kLibrarySortForwardsAttr    = "librarySortForwards";
+	static constexpr const char* kLibrarySearchScopeAllAttr  = "librarySearchScopeAll";
 
 	/**
 	 * In-memory cached copy of ~/.otodecks/AppSettings.xml (Plan 10, M11/M12).
@@ -375,4 +380,168 @@ void AppSettings::saveUseOutputs34ForHeadphones(bool use)
 		store.rootLocked().setAttribute(kUseOutputs34Attr, use);
 	}
 	store.markDirtyAndScheduleSave();
+}
+
+// ── Plan 11 settings ──────────────────────────────────────────────────────────
+
+bool AppSettings::loadLockPlayingDeck()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getBoolAttribute(kLockPlayingDeckAttr, true);
+}
+
+void AppSettings::saveLockPlayingDeck(bool lock)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(kLockPlayingDeckAttr, lock);
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+bool AppSettings::loadOverviewClickJumpsWhilePlaying()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getBoolAttribute(kOverviewClickJumpsAttr, false);
+}
+
+void AppSettings::saveOverviewClickJumpsWhilePlaying(bool jump)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(kOverviewClickJumpsAttr, jump);
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+int AppSettings::loadLibrarySortColumn()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getIntAttribute(kLibrarySortColumnAttr, 0);
+}
+
+void AppSettings::saveLibrarySortColumn(int columnId)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(kLibrarySortColumnAttr, columnId);
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+bool AppSettings::loadLibrarySortForwards()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getBoolAttribute(kLibrarySortForwardsAttr, true);
+}
+
+void AppSettings::saveLibrarySortForwards(bool forwards)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(kLibrarySortForwardsAttr, forwards);
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+bool AppSettings::loadLibrarySearchScopeAll()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getBoolAttribute(kLibrarySearchScopeAllAttr, false);
+}
+
+void AppSettings::saveLibrarySearchScopeAll(bool searchAll)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(kLibrarySearchScopeAllAttr, searchAll);
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+void AppSettings::saveQueueState(int deckIndex,
+                                 const juce::StringArray& trackIdentities,
+                                 const juce::StringArray& trackUrls,
+                                 const juce::StringArray& trackTitles,
+                                 const juce::Array<double>& trackLengths,
+                                 const juce::StringArray& trackHashes,
+                                 const juce::Array<double>& trackBpms)
+{
+	const juce::String tag = "DeckQueue" + juce::String(deckIndex);
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		auto& root = store.rootLocked();
+		root.deleteAllChildElementsWithTagName(tag);
+		const int n = trackUrls.size();
+		if (n > 0)
+		{
+			auto* q = new juce::XmlElement(tag);
+			for (int i = 0; i < n; ++i)
+			{
+				auto* item = new juce::XmlElement("Item");
+				item->setAttribute("id", i < trackIdentities.size() ? trackIdentities[i] : juce::String());
+				item->setAttribute("url", trackUrls[i]);
+				item->setAttribute("title", i < trackTitles.size() ? trackTitles[i] : juce::String());
+				item->setAttribute("length", i < trackLengths.size() ? trackLengths[i] : 0.0);
+				item->setAttribute("hash", i < trackHashes.size() ? trackHashes[i] : juce::String());
+				item->setAttribute("bpm", i < trackBpms.size() ? trackBpms[i] : 0.0);
+				q->addChildElement(item);
+			}
+			root.addChildElement(q);
+		}
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+int AppSettings::loadQueueState(int deckIndex,
+                                juce::StringArray& trackIdentities,
+                                juce::StringArray& trackUrls,
+                                juce::StringArray& trackTitles,
+                                juce::Array<double>& trackLengths,
+                                juce::StringArray& trackHashes,
+                                juce::Array<double>& trackBpms)
+{
+	trackIdentities.clear();
+	trackUrls.clear();
+	trackTitles.clear();
+	trackLengths.clear();
+	trackHashes.clear();
+	trackBpms.clear();
+
+	const juce::String tag = "DeckQueue" + juce::String(deckIndex);
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	auto& root = store.rootLocked();
+	auto* q = root.getChildByName(tag);
+	if (q == nullptr)
+		return 0;
+
+	int count = 0;
+	for (auto* item : q->getChildIterator())
+	{
+		if (! item->hasTagName("Item"))
+			continue;
+		const auto url = item->getStringAttribute("url");
+		if (url.isEmpty())
+			continue;
+		trackIdentities.add(item->getStringAttribute("id"));
+		trackUrls.add(url);
+		trackTitles.add(item->getStringAttribute("title"));
+		trackLengths.add(item->getDoubleAttribute("length", 0.0));
+		trackHashes.add(item->getStringAttribute("hash"));
+		trackBpms.add(item->getDoubleAttribute("bpm", 0.0));
+		++count;
+	}
+	return count;
 }

@@ -102,6 +102,16 @@ public:
 	void setTransportCuePoint(double relativePos);
 
 	/**
+	 * Tell the overview waveform whether its deck is currently playing (Plan 11, H34).
+	 */
+	void setPlayingState(bool playing) noexcept { deckIsPlaying = playing; }
+
+	/**
+	 * Configure whether a single click on the overview waveform jumps while playing.
+	 */
+	void setClickJumpsWhilePlaying(bool jump) noexcept { clickJumpsWhilePlaying = jump; }
+
+	/**
 	 * Install the 3-band waveform colour data computed by WaveformBandAnalyzer.
 	 * When set, paint() renders per-pixel-column RGB tinting (low=R, mid=G,
 	 * high=B). Pass nullptr (or default-construct) to revert to theme colour.
@@ -251,6 +261,12 @@ protected:
 
 	/// Movable transport CUE point relative position (-1 if unset)
 	double transportCueRel = -1.0;
+
+	/// Plan 11 (H34): protect playing deck against accidental single-click seeks.
+	bool deckIsPlaying = false;
+	bool clickJumpsWhilePlaying = false;
+	bool awaitingDragSeek = false;
+	int  mouseDownX = 0;
 
 	/// Optional 3-band colour data for the waveform (nullptr → fall back to theme colour).
 	BandDataPtr bandData;

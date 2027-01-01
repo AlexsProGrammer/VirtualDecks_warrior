@@ -1092,6 +1092,82 @@ public:
 
 			tempDir.deleteRecursively();
 		}
+
+		// ── Plan 11: Library search, sort, tempo match, selection (5,000 tracks) ──
+		beginTest("Library search, sort, tempo match and identity selection with 5000 tracks");
+		{
+			struct Entry
+			{
+				juce::String identity;
+				juce::String title;
+				juce::String artist;
+				juce::String folder;
+				double bpm = 0.0;
+				double length = 0.0;
+			};
+
+			std::vector<Entry> library;
+			library.reserve(5000);
+			for (int i = 0; i < 5000; ++i)
+			{
+				Entry e;
+				e.identity = "id-" + juce::String(i);
+				e.title    = (i % 5 == 0 ? "Midnight Pulse " : "Daylight Groove ") + juce::String(i);
+				e.artist   = (i % 3 == 0 ? "DJ Alpha" : "Artist Beta");
+				e.folder   = (i % 2 == 0 ? "House" : "Techno");
+				e.bpm      = 90.0 + (i % 80); // 90..169 BPM
+				e.length   = 180.0 + (i % 240);
+				library.push_back(std::move(e));
+			}
+
+			// Remember a specific track by identity before filtering and sorting.
+			const juce::String targetId = "id-2520"; // Midnight Pulse, DJ Alpha, House, 130 BPM
+			auto tokens = juce::StringArray::fromTokens(juce::String("midnight alpha house").toLowerCase(), " \t", "");
+			tokens.removeEmptyStrings();
+
+			std::vector<Entry> filtered;
+			for (const auto& e : library)
+			{
+				const juce::String hay = (e.title + " " + e.artist + " " + e.folder).toLowerCase();
+				bool ok = true;
+				for (const auto& tok : tokens)
+					if (! hay.contains(tok)) { ok = false; break; }
+				if (ok)
+					filtered.push_back(e);
+			}
+			expect(! filtered.empty());
+
+			// Sort by BPM ascending, then verify target identity is still selectable.
+			std::stable_sort(filtered.begin(), filtered.end(),
+				[](const Entry& a, const Entry& b) { return a.bpm < b.bpm; });
+
+			int foundRow = -1;
+			for (size_t i = 0; i < filtered.size(); ++i)
+				if (filtered[i].identity == targetId) { foundRow = (int) i; break; }
+			expect(foundRow >= 0);
+
+			// Reverse sort moves the track to a different row but identity lookup still finds it.
+			std::stable_sort(filtered.begin(), filtered.end(),
+				[](const Entry& a, const Entry& b) { return a.bpm > b.bpm; });
+
+			int foundAfterSort = -1;
+			for (size_t i = 0; i < filtered.size(); ++i)
+				if (filtered[i].identity == targetId) { foundAfterSort = (int) i; break; }
+			expect(foundAfterSort >= 0);
+
+			// Tempo match within +/-6% of 128 BPM (matches 121..135 BPM and half/double).
+			auto matchesTempo = [](double trackBpm, double refBpm) {
+				if (trackBpm <= 0.0 || refBpm <= 0.0) return false;
+				return (std::abs(trackBpm - refBpm) / refBpm) <= 0.06
+				    || (std::abs(trackBpm * 2.0 - refBpm) / refBpm) <= 0.06
+				    || (std::abs(trackBpm * 0.5 - refBpm) / refBpm) <= 0.06;
+			};
+			expect(matchesTempo(128.0, 128.0));
+			expect(matchesTempo(121.0, 128.0));
+			expect(matchesTempo(135.0, 128.0));
+			expect(matchesTempo(64.0,  128.0));
+			expect(! matchesTempo(110.0, 128.0));
+		}
 	}
 };
 

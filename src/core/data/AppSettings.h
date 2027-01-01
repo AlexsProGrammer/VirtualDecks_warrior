@@ -151,6 +151,80 @@ namespace AppSettings
 	 */
 	void saveUseOutputs34ForHeadphones(bool use);
 
+	// ── Plan 11 settings ──────────────────────────────────────────────────────
+
+	/**
+	 * Load whether loading onto a playing deck asks for confirmation (Plan 11, H34).
+	 * Defaults to true.
+	 */
+	bool loadLockPlayingDeck();
+
+	/**
+	 * Save whether loading onto a playing deck asks for confirmation.
+	 */
+	void saveLockPlayingDeck(bool lock);
+
+	/**
+	 * Load whether a single click on the overview waveform jumps while playing (Plan 11, H34).
+	 * Defaults to false (drag or Ctrl+click jumps).
+	 */
+	bool loadOverviewClickJumpsWhilePlaying();
+
+	/**
+	 * Save whether a single click on the overview waveform jumps while playing.
+	 */
+	void saveOverviewClickJumpsWhilePlaying(bool jump);
+
+	/**
+	 * Load saved library table sort column ID (0 = unsorted).
+	 */
+	int loadLibrarySortColumn();
+
+	/**
+	 * Save library table sort column ID.
+	 */
+	void saveLibrarySortColumn(int columnId);
+
+	/**
+	 * Load saved library table sort direction.
+	 */
+	bool loadLibrarySortForwards();
+
+	/**
+	 * Save library table sort direction.
+	 */
+	void saveLibrarySortForwards(bool forwards);
+
+	/**
+	 * Load saved library search scope (false = current folder, true = everywhere).
+	 */
+	bool loadLibrarySearchScopeAll();
+
+	/**
+	 * Save library search scope.
+	 */
+	void saveLibrarySearchScopeAll(bool searchAll);
+
+	/**
+	 * Save a deck's queued track identities/URLs to settings XML (Plan 11, step 2).
+	 */
+	void saveQueueState(int deckIndex, const juce::StringArray& trackIdentities,
+	                    const juce::StringArray& trackUrls,
+	                    const juce::StringArray& trackTitles,
+	                    const juce::Array<double>& trackLengths,
+	                    const juce::StringArray& trackHashes,
+	                    const juce::Array<double>& trackBpms);
+
+	/**
+	 * Load saved queue state for a deck. Returns number of entries loaded.
+	 */
+	int loadQueueState(int deckIndex, juce::StringArray& trackIdentities,
+	                   juce::StringArray& trackUrls,
+	                   juce::StringArray& trackTitles,
+	                   juce::Array<double>& trackLengths,
+	                   juce::StringArray& trackHashes,
+	                   juce::Array<double>& trackBpms);
+
 	/**
 	 * Immediately write any pending debounced settings changes to disk (Plan 10, M11).
 	 * Safe to call during shutdown.

@@ -39,8 +39,31 @@ public:
 	//==============================================================================
 	void systemRequestedQuit() override
 	{
-		// This is called when the app is being asked to quit: you can ignore this
-		// request and let the app carry on running, or call quit() to allow the app to close.
+		// Plan 11 (H34): ask for confirmation before quitting while a deck is playing.
+		if (! quitConfirmed && mainWindow != nullptr)
+		{
+			if (auto* mc = dynamic_cast<MainComponent*>(mainWindow->getContentComponent()))
+			{
+				if (mc->isAnyDeckPlaying())
+				{
+					juce::AlertWindow::showOkCancelBox(
+						juce::AlertWindow::WarningIcon,
+						"Music is playing",
+						"A deck is currently playing. Quit VirtualDecks anyway?",
+						"Quit",
+						"Cancel",
+						mainWindow.get(),
+						juce::ModalCallbackFunction::create([this](int result) {
+							if (result == 1)
+							{
+								quitConfirmed = true;
+								quit();
+							}
+						}));
+					return;
+				}
+			}
+		}
 		quit();
 	}
 
@@ -100,6 +123,7 @@ public:
 
 private:
 	std::unique_ptr<MainWindow> mainWindow;
+	bool quitConfirmed = false;
 };
 
 //==============================================================================

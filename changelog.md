@@ -2,6 +2,43 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.17] - 2027-01-01
+
+Plan 11 – Library and safe loading (`H33`, `H34`, `H38`, `M15`, `M23`).
+
+### Added
+- **Safe loading and quit guards (`src/Main.cpp`, `src/ui/decks/DeckGUI.{h,cpp}`, `src/ui/waveforms/WaveformDisplay.{h,cpp}`, `src/ui/settings/SettingsPanel.{h,cpp}`, `src/core/data/AppSettings.{h,cpp}`):**
+  - Added "Lock playing deck" setting (enabled by default): loading onto a playing deck via sidebar, drag-and-drop, queue, MIDI, or keyboard prompts `"Deck N is playing. Load anyway?"`.
+  - Added "Single click on overview waveform jumps while playing" setting (disabled by default): plain clicks are ignored while playing; dragging or `Ctrl`/`Cmd`+click jumps.
+  - Added quit confirmation in `systemRequestedQuit()` when a deck is currently playing.
+- **Undo manager and toast bar (`src/core/data/Library.{h,cpp}`, `src/ui/decks/DeckGUI.{h,cpp}`, `src/MainComponent.{h,cpp}`):**
+  - Added `juce::UndoManager` support for library track removals and hot cue deletions with an 8-second `"… – Undo"` toast bar and `Ctrl`+`Z`.
+  - Added confirmation dialog when removing non-empty library folders naming the folder and track count.
+- **Tag metadata, session markers, tempo filter, and import progress (`src/core/data/Track.h`, `src/core/data/Library.{h,cpp}`, `src/ui/decks/DeckLibrarySidebar.{h,cpp}`):**
+  - Added `artist`, `album`, `genre`, and `key` tag reading via TagLib during import and background backfill for existing tracks, with sortable persisted columns.
+  - Added multi-word AND search across title, artist, album, genre, key, and folder with `"This folder / Everywhere"` scope and `"±6% BPM"` tempo match filter (including half/double).
+  - Added visual markers for loaded-now (`●`), played-this-session (`✓`), and cached cues (`◆`).
+  - Added sidebar import progress strip with Cancel button, subfolder import prompt (one folder vs keep structure), hash-based duplicate skipping inside the same folder (`M15`), and import summary dialog.
+  - Added background file-existence check displaying missing files in grey with `"Locate…"` relocation.
+- **Plan 11 unit test (`tests/EngineTests.cpp`):**
+  - Added test covering multi-word search, sorting, identity-based selection preservation, and `±6%` tempo matching across 5,000 tracks.
+
+### Changed
+- **Queue and drag-and-drop (`src/ui/decks/DeckQueue.{h,cpp}`, `src/MainComponent.{h,cpp}`, `src/ui/decks/DeckLibrarySidebar.{h,cpp}`):**
+  - Moved `juce::DragAndDropContainer` to `MainComponent` and wired `resolveDragSource` using track identity so library drags reach `DeckQueue` (`M23`).
+  - Updated `DeckQueue` so single-click selects, double-click/`Enter`/"Load now" load and remove, rows use 24 px height / 13 px font, drag-and-drop reorders entries, context menu references stable entry IDs, and queues persist with a restore prompt on startup.
+- **Library sidebar positioning & disappearing-panel fix (`src/MainComponent.{h,cpp}`, `src/ui/decks/DeckLibrarySidebar.{h,cpp}`):**
+  - Opened the library sidebar over the deck being loaded (Deck 1 left, Deck 2 right) with width `(window width - 200) / 2` below the zoomed waveforms, keeping the mixer and opposite deck visible.
+  - Added a mini transport strip (Play, CUE, Time) at the top of the sidebar for the covered deck.
+  - Swapped the free strip and accent stripe to the matching edge.
+  - Added explicit `sidebarOpen[2]` and `settingsOpen` flags checked before delayed `setVisible(false)` so rapid open/close never hides a reopened panel.
+  - Added `Esc` to close, `Enter` to load, and `Ctrl`+`Enter` to queue.
+- **Selection stability (`src/ui/decks/DeckLibrarySidebar.{h,cpp}`):**
+  - Removed `selectedTrackRow`, always reading `trackList.getSelectedRow()` and restoring selection by track identity after search, sort, or library updates.
+  - Updated context menu actions to store track identity rather than row index.
+- **Hot cue deletion (`src/ui/decks/DeckGUI.cpp`):**
+  - Removed the 14×14 `"x"` click area on hot cue buttons; hot cues are deleted via `Shift`+click or right-click menu.
+
 ## [0.9.16] - 2027-01-01
 
 Plan 10 – Data and stability (`H41`, `M9`, `M10`, `M11`, `M12`, `M13`, `M14`, `M16`, `M17`, `M30`).

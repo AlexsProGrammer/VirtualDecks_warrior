@@ -32,6 +32,15 @@ struct track {
 	/// Detected or cached BPM (0.0 if unknown/pending)
 	double bpm = 0.0;
 
+	/// Audio tag metadata (Plan 11, H38)
+	juce::String artist;
+	juce::String album;
+	juce::String genre;
+	juce::String key;
+
+	/// Runtime flag: true when a background existence check found the file missing
+	bool fileMissing = false;
+
 	//==============================================================================
 
 	/**

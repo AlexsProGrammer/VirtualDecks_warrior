@@ -15,6 +15,7 @@
 #include "ui/settings/SettingsPanel.h"
 #include "core/control/ActionDispatcher.h"
 #include "core/control/KeyboardController.h"
+#include <unordered_set>
 
 struct MidiFeedbackState
 {
@@ -37,7 +38,8 @@ struct MidiFeedbackState
 */
 class MainComponent : public juce::AudioAppComponent,
                       public juce::Slider::Listener,
-                      public juce::Timer
+                      public juce::Timer,
+                      public juce::DragAndDropContainer
 {
 public:
 	//==============================================================================
@@ -71,6 +73,9 @@ public:
 
 	/// Check master & headphone device availability / overlap and update UI state.
 	void updateHeadphoneDeviceStatus();
+
+	/// Return true if either deck is currently playing audio (Plan 11, H34).
+	bool isAnyDeckPlaying() const noexcept;
 	//==============================================================================
 
 	/**
@@ -234,9 +239,35 @@ private:
 	                          juce::Slider::TextEntryBoxPosition::NoTextBox };
 	juce::Label hpVolLabel{ "hpVolLabel", "HP" };
 
-	/// Per-deck library sidebars. Slide in from the opposite side of the deck.
+	/// Per-deck library sidebars. Open over the deck being loaded (Plan 11, H33).
 	std::unique_ptr<DeckLibrarySidebar> sidebar1;
 	std::unique_ptr<DeckLibrarySidebar> sidebar2;
+
+	/// Explicit open-state flags to prevent stale delayed hides (Plan 11, H33).
+	bool sidebarOpen[2] = { false, false };
+	bool settingsOpen = false;
+
+	/// Undo toast bar (shown for 8 seconds after a reversible library / hot cue delete).
+	juce::Label      undoToastLabel;
+	juce::TextButton undoToastBtn { "Undo" };
+	double           undoToastExpireMs = 0.0;
+	bool             lastUndoWasLibrary = true;
+	int              lastUndoDeckIndex = 0;
+
+	/// Show the 8-second undo toast bar.
+	void showUndoToast(const juce::String& message, bool isLibrary, int deckIdx = 0);
+
+	/// Persist a deck's queue to AppSettings.
+	void saveDeckQueue(int deckIndex);
+
+	/// Offer to restore saved queues at startup.
+	void offerRestoreSavedQueues();
+
+	/// Resolve drag payload from DeckLibrarySidebar by track identity (M23).
+	track resolveLibraryDragSource(const juce::var& description) const;
+
+	/// Session played-track hashes for visual markers in sidebars (H38).
+	std::unordered_set<std::string> playedTrackHashes;
 
 	/// Open or close a deck's sidebar with an animated slide.
 	void openSidebar(int deckIndex);

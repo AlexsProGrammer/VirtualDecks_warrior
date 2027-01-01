@@ -411,12 +411,22 @@ void WaveformDisplay::mouseExit(const juce::MouseEvent& e) {
  * Sets sliderIsDragged to true
  */
 void WaveformDisplay::mouseDown(const juce::MouseEvent& e) {
-	if (isEnabled()) {
-		sliderIsDragged = true;
-		DBG("MOUSE DOWNED");
-		setValue((double)e.x / (double)getWidth());
-		setPositionRelative(getValue());
+	if (!isEnabled() || getWidth() <= 0)
+		return;
+
+	// Plan 11 (H34): when a deck is playing and single-click jumping is off,
+	// ignore plain clicks and only jump on Ctrl/Cmd+click or after dragging.
+	const bool forceJump = e.mods.isCtrlDown() || e.mods.isCommandDown();
+	if (deckIsPlaying && !clickJumpsWhilePlaying && !forceJump) {
+		awaitingDragSeek = true;
+		mouseDownX = e.x;
+		return;
 	}
+
+	awaitingDragSeek = false;
+	sliderIsDragged = true;
+	setValue(juce::jlimit(0.0, 1.0, (double)e.x / (double)getWidth()));
+	setPositionRelative(getValue());
 }
 
 /**
@@ -426,10 +436,20 @@ void WaveformDisplay::mouseDown(const juce::MouseEvent& e) {
  *
  */
 void WaveformDisplay::mouseDrag(const juce::MouseEvent& e) {
-	if (isEnabled()) {
-		prevX = e.x;
-		mouseDown(e);
+	if (!isEnabled() || getWidth() <= 0)
+		return;
+
+	prevX = e.x;
+	if (awaitingDragSeek) {
+		if (std::abs(e.x - mouseDownX) < 4)
+			return;
+		awaitingDragSeek = false;
+		sliderIsDragged = true;
 	}
+
+	sliderIsDragged = true;
+	setValue(juce::jlimit(0.0, 1.0, (double)e.x / (double)getWidth()));
+	setPositionRelative(getValue());
 }
 
 /**
@@ -439,6 +459,8 @@ void WaveformDisplay::mouseDrag(const juce::MouseEvent& e) {
  *
  */
 void WaveformDisplay::mouseUp(const juce::MouseEvent& e) {
+	juce::ignoreUnused(e);
+	awaitingDragSeek = false;
 	sliderIsDragged = false;
 }
 
