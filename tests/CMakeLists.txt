@@ -10,6 +10,7 @@ target_sources(vd_tests PRIVATE
     "${VD_ROOT}/src/core/audio/DJAudioPlayer.cpp"
     "${VD_ROOT}/src/core/analysis/BpmDetector.cpp"
     "${VD_ROOT}/src/core/analysis/BeatSyncManager.cpp"
+    "${VD_ROOT}/src/core/analysis/WaveformBandAnalyzer.cpp"
     "${VD_ROOT}/src/core/control/DeckController.cpp"
     "${VD_ROOT}/src/core/control/ActionDispatcher.cpp"
     "${VD_ROOT}/src/core/control/KeyboardController.cpp"

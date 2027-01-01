@@ -21,7 +21,7 @@
  * well
  *
  */
-DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManagerToUse, juce::AudioThumbnailCache& cacheToUse, ZoomedWaveform* _zoomedDisplay, Library& _library, juce::Colour _colour, BeatSyncManager* _syncManager, int _deckIndex, AudioEngine* _audioEngine) : player(_player), audioEngine(_audioEngine), waveformDisplay(formatManagerToUse, cacheToUse, _colour), zoomedDisplay(_zoomedDisplay), jogWheel(formatManagerToUse, cacheToUse, _colour), library(&_library), theme(_colour), syncManager(_syncManager), deckIndex(_deckIndex)
+DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManagerToUse, ZoomedWaveform* _zoomedDisplay, Library& _library, juce::Colour _colour, BeatSyncManager* _syncManager, int _deckIndex, AudioEngine* _audioEngine) : player(_player), audioEngine(_audioEngine), waveformDisplay(_colour), zoomedDisplay(_zoomedDisplay), jogWheel(_colour), library(&_library), theme(_colour), syncManager(_syncManager), deckIndex(_deckIndex)
 {
 	if (audioEngine != nullptr)
 		audioEngine->addListener(this);
@@ -176,8 +176,59 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	midBandFilter.setRange(0.0, 2.0);
 	highBandFilter.setRange(0.0, 2.0);
 	waveformDisplay.setRange(0, 1);
-	zoomedDisplay->setRange(0, 1);
+	if (zoomedDisplay != nullptr)
+		zoomedDisplay->setRange(0, 1);
 	jogWheel.setRange(0, 1);
+
+	// Plan 12 (H36): direct mouse callbacks (no timer polling for dragging/scratching).
+	waveformDisplay.onDragStart = [this]() {
+		if (syncManager != nullptr && syncManager->isSynced(deckIndex))
+			syncManager->disengageSync(deckIndex);
+	};
+	waveformDisplay.onSeekRelative = [this](double relPos) {
+		player->setPositionRelative(relPos);
+	};
+	waveformDisplay.onDragEnd = [this]() {
+		if (deckController.getState().isPlaying())
+			player->start();
+	};
+
+	auto wireScratchCallbacks = [this](ZoomedWaveform* wf) {
+		if (wf == nullptr) return;
+		wf->onDragStart = [this]() {
+			if (syncManager != nullptr && syncManager->isSynced(deckIndex))
+				syncManager->disengageSync(deckIndex);
+			player->setScratchSpeed(0.0);
+		};
+		wf->onScratchSpeed = [this](double speed) {
+			player->setScratchSpeed(speed);
+		};
+		wf->onDragEnd = [this]() {
+			player->stopScratch();
+			if (deckController.getState().isPlaying())
+				player->start();
+		};
+	};
+	wireScratchCallbacks(zoomedDisplay);
+	wireScratchCallbacks(&jogWheel);
+	jogWheel.onPitchBend = [this](double bendDelta) {
+		player->setPitchBendDelta(bendDelta);
+	};
+
+	if (zoomedDisplay != nullptr)
+	{
+		zoomedDisplay->setPlaybackSnapshotProvider([this]() {
+			ZoomedWaveform::PlaybackSnapshot snap;
+			if (player != nullptr)
+			{
+				snap.positionSecs = player->getCurrentPositionSeconds();
+				snap.lengthSecs   = player->getLengthInSeconds();
+				snap.speedRatio   = player->getSpeedRatio();
+				snap.isPlaying    = player->isPlaying();
+			}
+			return snap;
+		});
+	}
 
 	lowBandFilter.setValue(1);
 	midBandFilter.setValue(1);
@@ -1651,41 +1702,12 @@ void DeckGUI::timerCallback() {
 		updateCueButtons();
 	}
 
-	for (auto i = 0; i < displays.size(); ++i) {
-		if (displays[i]->isFileLoaded()) {
-			double pos = displays[i]->getValue();
-			if (displays[i]->isSliderDragged()) {
-				draggedIndex = i;
-				canContinue = false;
-				// User scrubbing the waveform breaks sync.
-				if (syncManager != nullptr && syncManager->isSynced(deckIndex))
-					syncManager->disengageSync(deckIndex);
-				if (displays[i] == &waveformDisplay) {
-					player->stop();
-				}
-				else {
-					if (prevPlayerPos == pos) {
-						player->stop();
-					}
-					else {
-						if (!player->isPlaying())
-							player->start();
-					}
-				}
-				player->setPositionRelative(pos);
-				prevPlayerPos = pos;
-			}
-			else if (canContinue == false && !(displays[i]->isSliderDragged()) && draggedIndex == i) {
-				if (deckController.getState().isPlaying())
-					player->start();
-				else
-					player->stop();
-				canContinue = true;
-				draggedIndex = -1;
-			}
-			else {
-				displays[i]->setPositionRelative(player->getPositionRelative());
-			}
+	// Plan 12: drag/scratch events are handled directly via callbacks.
+	// Here we only keep non-dragged displays in sync with the audio engine.
+	const double liveRelPos = player->getPositionRelative();
+	for (auto* disp : displays) {
+		if (disp != nullptr && disp->isFileLoaded() && !disp->isSliderDragged()) {
+			disp->setPositionRelative(liveRelPos);
 		}
 	}
 
@@ -1881,10 +1903,13 @@ void DeckGUI::finishLoadDeck() {
 		return;
 
 	track& t = pendingTrack;
+	const double loadedLenSecs = player->getLengthInSeconds();
 	for (auto& display : displays) {
+		if (display == nullptr) continue;
 		display->loadTrack(t);
-		display->addListener(this);
-		display->setBandData(nullptr); // clear stale colours; will be filled when analysis completes
+		if (loadedLenSecs > 0.0)
+			display->setTotalLengthSeconds(loadedLenSecs);
+		display->setWaveformData(nullptr); // placeholder while computing from TrackBuffer
 	}
 
 	deckController.clearAllHotCues();
@@ -1906,24 +1931,28 @@ void DeckGUI::finishLoadDeck() {
 	hotCueDirtyBeforeLoad.fill(false);
 	loopDirtyBeforeLoad = false;
 
-	// Kick off off-thread 3-band waveform analysis. Result is delivered on the
-	// message thread; we stale-guard against a newer track being loaded.
-	if (formatManager != nullptr && t.fileHash.isNotEmpty()) {
+	// Kick off off-thread multi-resolution waveform analysis directly from the
+	// already-decoded TrackBuffer (Plan 12, H42). Supports progressive fill.
+	{
 		juce::Component::SafePointer<DeckGUI> safeSelf(this);
 		const juce::String requestedHash = t.fileHash;
+		auto buf = player->getTrackBuffer();
+		auto applyData = [safeSelf, requestedHash](WaveformDataPtr data) {
+			auto* self = safeSelf.getComponent();
+			if (self == nullptr) return;
+			if (self->currentFileHash != requestedHash) return;
+			if (data == nullptr || data->empty()) return;
+			for (auto* display : self->displays) {
+				if (display != nullptr)
+					display->setWaveformData(data);
+			}
+		};
 		WaveformBandAnalyzer::analyzeAsync(
 			t.url.getLocalFile(),
 			t.fileHash,
-			*formatManager,
-			[safeSelf, requestedHash](BandDataPtr bands) {
-				auto* self = safeSelf.getComponent();
-				if (self == nullptr) return;
-				if (self->currentFileHash != requestedHash) return;
-				if (bands == nullptr || bands->empty()) return;
-				for (auto* display : self->displays) {
-					display->setBandData(bands);
-				}
-			});
+			std::move(buf),
+			applyData,
+			applyData);
 	}
 
 	// Load beat grid config for this track on a worker thread to avoid

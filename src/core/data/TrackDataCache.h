@@ -6,7 +6,7 @@
 #include <vector>
 #include "../analysis/BeatGrid.h"
 
-struct BandFrame; // forward-declared to avoid pulling WaveformBandAnalyzer.h here
+struct WaveformData; // forward-declared to avoid pulling WaveformBandAnalyzer.h here
 
 /**
  * Data returned from the track data cache.
@@ -190,26 +190,21 @@ public:
 	                        std::function<void(TrackData&)> mutator);
 
 	//==============================================================================
-	// Waveform band data (3-band RGB per-frame) - stored as a separate binary
-	// blob next to the JSON track data, keyed by the same content hash.
+	// Waveform data (multi-resolution 3-band) - stored as `.bands` v2 next to
+	// the JSON track data, keyed by the same content hash.
 
 	/**
-	 * Load cached waveform band data for a track. Returns nullptr if the cache
-	 * file does not exist or fails to parse. Safe to call from any thread.
-	 *
-	 * @param fileHash Content hash of the audio file
-	 * @return Shared pointer to immutable band data, or nullptr on miss/failure
+	 * Load cached multi-resolution waveform data (v2). Returns nullptr if the
+	 * cache file does not exist, is an older version (v1), or fails to parse.
+	 * Safe to call from any thread.
 	 */
-	static std::shared_ptr<const std::vector<BandFrame>> loadBands(const juce::String& fileHash);
+	static std::shared_ptr<const WaveformData> loadBands(const juce::String& fileHash);
 
 	/**
-	 * Persist waveform band data for a track. Overwrites any existing cache
-	 * file. Safe to call from any thread.
-	 *
-	 * @param fileHash Content hash of the audio file
-	 * @param bands    Frames to persist (typically produced by WaveformBandAnalyzer)
+	 * Persist multi-resolution waveform data (v2). Overwrites any existing file.
+	 * Safe to call from any thread.
 	 */
-	static void saveBands(const juce::String& fileHash, const std::vector<BandFrame>& bands);
+	static void saveBands(const juce::String& fileHash, const WaveformData& data);
 
 private:
 	static juce::File getCacheDirectory();

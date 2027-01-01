@@ -34,6 +34,7 @@ public:
 	static constexpr double kStartStopFadeMs = 4.0;
 	static constexpr double kJumpFadeMs      = 4.0;
 	static constexpr double kLoopFadeMs      = 3.0;
+	static constexpr double kScratchReturnMs = 50.0;
 	static constexpr int    kRetireCapacity  = 16;
 	static constexpr double kMinLoopBeats    = 1.0 / 32.0;
 	static constexpr double kMaxLoopBeats    = 64.0;
@@ -91,6 +92,72 @@ public:
 		// Check if a new immutable beat-grid snapshot arrived; if so, recompute
 		// any pending quantized action target samples against the new grid.
 		refreshPendingTargetsIfGridChanged();
+
+		// Plan 12 (H36): real-time forward/backward scratching with smooth
+		// return to normal playback within ~50 ms after release.
+		const bool scratchOn = scratchActive.load(std::memory_order_acquire);
+		if (scratchOn || scratchReturnActive)
+		{
+			if (! scratchWasActive && scratchOn)
+			{
+				scratchFracPos      = (double) samplePos;
+				scratchCurrentSpeed = playing ? 1.0 : 0.0;
+				scratchWasActive    = true;
+				scratchReturnActive = false;
+			}
+			else if (scratchWasActive && ! scratchOn)
+			{
+				scratchWasActive = false;
+				if (playing)
+					scratchReturnActive = true;
+				else
+				{
+					scratchCurrentSpeed = 0.0;
+					outBuf->clear(startOff, numSamps);
+					publishState();
+					return;
+				}
+			}
+
+			const double targetSpd = scratchOn
+				? juce::jlimit(-4.0, 4.0, scratchSpeedTarget.load(std::memory_order_acquire))
+				: 1.0;
+			const double sr = currentBufferSampleRate();
+			const double returnSamples = juce::jmax(1.0, sr * (kScratchReturnMs * 0.001));
+			const double speedStep = 1.0 / returnSamples;
+
+			for (int i = 0; i < numSamps; ++i)
+			{
+				const double diff = targetSpd - scratchCurrentSpeed;
+				if (std::abs(diff) <= speedStep)
+					scratchCurrentSpeed = targetSpd;
+				else
+					scratchCurrentSpeed += (diff > 0.0 ? speedStep : -speedStep);
+
+				const int64_t idx0 = juce::jlimit<int64_t>(0, trackLen - 1, (int64_t) std::floor(scratchFracPos));
+				const int64_t idx1 = juce::jmin<int64_t>(trackLen - 1, idx0 + 1);
+				const float frac = (float) juce::jlimit(0.0, 1.0, scratchFracPos - (double) idx0);
+
+				for (int ch = 0; ch < numOutCh; ++ch)
+				{
+					const int srcCh = juce::jmin(ch, numSrcCh - 1);
+					const float* srcPtr = src.getReadPointer(srcCh);
+					outBuf->getWritePointer(ch, startOff)[i] = srcPtr[idx0] * (1.0f - frac) + srcPtr[idx1] * frac;
+				}
+
+				scratchFracPos = juce::jlimit(0.0, (double) (trackLen - 1), scratchFracPos + scratchCurrentSpeed);
+			}
+
+			samplePos = juce::jlimit<int64_t>(0, trackLen, (int64_t) std::llround(scratchFracPos));
+			if (scratchReturnActive && std::abs(scratchCurrentSpeed - 1.0) <= speedStep * 1.5)
+			{
+				scratchReturnActive = false;
+				scratchCurrentSpeed = 1.0;
+			}
+
+			publishState();
+			return;
+		}
 
 		const float playFadeStep = playFadeSamples > 0 ? 1.0f / (float) playFadeSamples : 1.0f;
 		const float jumpFadeStep = jumpFadeSamples > 0 ? 1.0f / (float) jumpFadeSamples : 1.0f;
@@ -569,6 +636,22 @@ public:
 		publishState();
 	}
 
+	void setScratchSpeed(double speed) noexcept
+	{
+		scratchSpeedTarget.store(juce::jlimit(-4.0, 4.0, speed), std::memory_order_release);
+		scratchActive.store(true, std::memory_order_release);
+	}
+
+	void stopScratch() noexcept
+	{
+		scratchActive.store(false, std::memory_order_release);
+	}
+
+	bool isScratching() const noexcept
+	{
+		return scratchActive.load(std::memory_order_acquire);
+	}
+
 	//==============================================================================
 	// Lock-free UI / external getters
 
@@ -851,6 +934,14 @@ private:
 	int64_t            loopOutSample   = -1;
 	bool               loopActive      = false;
 	int64_t            loopFadeSamples = 132;
+
+	// Plan 12 (H36): real-time scratch velocity control
+	std::atomic<bool>   scratchActive      { false };
+	std::atomic<double> scratchSpeedTarget { 1.0 };
+	bool                scratchWasActive   = false;
+	bool                scratchReturnActive = false;
+	double              scratchFracPos     = 0.0;
+	double              scratchCurrentSpeed = 1.0;
 
 	// Plan 09: per-type quantized pending actions & immutable beat-grid snapshot
 	const std::atomic<const BeatGridSnapshot*>* gridSnapshotSource = nullptr;

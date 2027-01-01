@@ -115,6 +115,17 @@ public:
 	/// Set speed/resampling ratio (0.0 .. 100.0).
 	void setSpeed(double ratio);
 
+	/// Plan 12 (H36): real-time scratch velocity (positive = forward, negative = backward).
+	void setScratchSpeed(double speed) noexcept { trackSource.setScratchSpeed(speed); }
+	void stopScratch() noexcept { trackSource.stopScratch(); }
+	bool isScratching() const noexcept { return trackSource.isScratching(); }
+
+	/// Plan 12 (H36): temporary pitch bend delta (e.g. ±0.04 for ±4% outer jog ring).
+	void setPitchBendDelta(double deltaRatio) noexcept
+	{
+		pitchBendDelta.store(juce::jlimit(-0.2, 0.2, deltaRatio), std::memory_order_release);
+	}
+
 	/// Set playback position in seconds (queued event).
 	void setPosition(double posInSecs);
 
@@ -258,6 +269,7 @@ public:
 	std::atomic<double> crossFadeVolTarget { 1.0 };
 	std::atomic<double> trimDbTarget       { 0.0 };
 	std::atomic<double> speedTarget        { 1.0 };
+	std::atomic<double> pitchBendDelta     { 0.0 };
 	std::atomic<double> eqLowTarget        { 1.0 };
 	std::atomic<double> eqMidTarget        { 1.0 };
 	std::atomic<double> eqHighTarget       { 1.0 };

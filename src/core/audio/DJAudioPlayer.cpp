@@ -199,7 +199,9 @@ void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 	drainCommands();
 
 	// 2) Update continuous control targets from atomics (latest value wins).
-	const double targetSpeed = speedTarget.load(std::memory_order_acquire);
+	const double baseSpeed = speedTarget.load(std::memory_order_acquire);
+	const double bend      = pitchBendDelta.load(std::memory_order_acquire);
+	const double targetSpeed = juce::jlimit(0.0, 100.0, baseSpeed * (1.0 + bend));
 	if (std::abs(targetSpeed - appliedSpeedRatio) > 1e-6 && targetSpeed >= 0.0 && targetSpeed <= 100.0)
 	{
 		resampleSource.setResamplingRatio(targetSpeed);

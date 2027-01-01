@@ -1,87 +1,52 @@
-
 #pragma once
 
 #include <JuceHeader.h>
-#include "ZoomedWaveform.h";
-//==============================================================================
+#include <functional>
+#include "ZoomedWaveform.h"
 
 /**
- * Definition of a JogWheel Component
+ * Interactive DJ Jog Wheel (Plan 12, H36).
  *
- * A component that has similar playback control functionality to ZoomedWaveform
- * but a different appearance. Acts as a DJ Deck's JogWheel display with playback functionality.
- * Communicates with DJAudioPlayer via the DeckGUI interface
- *
+ *   - One full rotation = 1.8 seconds of track time (33 1/3 RPM feel).
+ *   - Inner disc: SCRATCH mode (accumulates unwrapped angle deltas and sends
+ *     scratch velocity to the engine).
+ *   - Outer ring: BEND mode (±4 % temporary pitch bend while dragging).
+ *   - Direct mouse events (no timer polling) so short clicks are never lost.
  */
 class JogWheel : public ZoomedWaveform
 {
 public:
+	static constexpr double kSecondsPerRotation = 1.8;
+	static constexpr double kOuterRingRatio     = 0.78;
+	static constexpr double kMaxBendRatio       = 0.04; // ±4%
 
-	//==============================================================================
-
-	/**
-		* Class Constructor for JogWheel, initializes member variables.
-		*
-		* @param juce::AudioFormatManager reference that manages audio formats
-		* @param AudioThumbnailCache reference that manages a cache of juce::AudioThumbnail objects
-		* @param juce::Colour that defines the theme colour of the component
-	*/
-	JogWheel(juce::AudioFormatManager& formatManagerToUse, juce::AudioThumbnailCache& cacheToUse, juce::Colour _colour);
-
-	/**
-		* Class Destructor for JogWheel
-	*/
+	explicit JogWheel(juce::Colour _colour);
 	~JogWheel() override;
 
-	//==============================================================================
+	/// Callback for outer-ring pitch bend (±0.04 while dragging, 0.0 on release).
+	std::function<void(double bendDeltaRatio)> onPitchBend;
 
 private:
+	void paint(juce::Graphics&) override;
+	void resized() override;
+	void mouseDown(const juce::MouseEvent& e) override;
+	void mouseDrag(const juce::MouseEvent& e) override;
+	void mouseUp(const juce::MouseEvent& e) override;
 
-	//==============================================================================
+	enum class DragMode { None, Scratch, Bend };
 
-	/**
-		* Paints the JogWheel Component.
-		*
-		* @param juce::Graphics object for the component to draw itself on
-	*/
-	void paint(juce::Graphics&);
+	static double wrapAngleDelta(double deltaRad) noexcept;
 
-	/**
-		* Set bounds of member components
-	*/
-	void resized();
+	DragMode dragMode = DragMode::None;
+	double lastAngleRad     = 0.0;
+	double lastWallSecs     = 0.0;
 
-	//==============================================================================
-
-	/**
-	   * Called when the mouse is dragged on the JogWheel.
-	   *
-	   * @param juce::MouseEvent triggered by user
-   */
-	void mouseDrag(const juce::MouseEvent& e);
-
-	//==============================================================================
-
-	/// juce::Points for the JogWheel's playhead
 	juce::Point<float> startPoint, endPoint;
-
-	/// juce::Line to draw JogWheel's playhead
 	juce::Line<float> line;
 
-	/// Label to mark the audio current time
-	juce::Label timer;
-
-	/// Number of rotations of the JogWheel playhead
-	float noRotations = 0;
-
-	/// Cached static background image (rim, inner disc). Regenerated only on resize.
 	juce::Image bgCache;
-
-	/// Bounds when bgCache was last rendered; used to detect resize.
 	juce::Rectangle<int> bgCachedBounds;
-
-	/// Cached bold font used for the time overlay.
-	juce::Font jogFont { 11.0f, juce::Font::bold };
+	juce::Font jogFont { juce::FontOptions(11.0f, juce::Font::bold) };
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(JogWheel)
 };

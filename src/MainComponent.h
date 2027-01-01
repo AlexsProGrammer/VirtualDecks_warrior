@@ -148,18 +148,65 @@ private:
 	/// Instance of Library class.
 	Library library{ formatManager };
 
-	/// Instance of AudioThumbnailCache class.
-	juce::AudioThumbnailCache thumbCache{ 100 };
-
 	/// AudioEngine: owns both DJAudioPlayers, the MixerAudioSource, and the
 	/// off-thread track-loading pool.
 	AudioEngine audioEngine{ formatManager };
 
 	/// Instance of ZoomedWaveform class for the left DJ Deck's audio track.
-	ZoomedWaveform zoomedDisplay1{ formatManager, thumbCache, UI::deck1Accent };
+	ZoomedWaveform zoomedDisplay1{ UI::deck1Accent };
 
 	/// Instance of ZoomedWaveform class for the right DJ Deck's audio track.
-	ZoomedWaveform zoomedDisplay2{ formatManager, thumbCache, UI::deck2Accent };
+	ZoomedWaveform zoomedDisplay2{ UI::deck2Accent };
+
+	/// Compact 4-beat bar phase display between the two zoomed waveforms (Plan 12, H35).
+	class PhaseMeter : public juce::Component
+	{
+	public:
+		void setBeats(int beat1, int beat2) noexcept
+		{
+			if (deck1Beat != beat1 || deck2Beat != beat2)
+			{
+				deck1Beat = beat1;
+				deck2Beat = beat2;
+				repaint();
+			}
+		}
+
+		void paint(juce::Graphics& g) override
+		{
+			const int W = getWidth();
+			const int H = getHeight();
+			g.fillAll(juce::Colours::black.withAlpha(0.75f));
+			g.setColour(UI::borderSubtle);
+			g.drawRect(getLocalBounds(), 1);
+
+			constexpr int kBoxes = 4;
+			const float boxW = (float) (W - 10) / (float) kBoxes;
+			const float boxH = (float) (H - 6) * 0.5f;
+
+			for (int i = 0; i < kBoxes; ++i)
+			{
+				const float x = 3.0f + (float) i * (boxW + 1.0f);
+				const bool active1 = (deck1Beat == i);
+				const bool active2 = (deck2Beat == i);
+				g.setColour(active1 ? UI::deck1Accent : UI::deck1Accent.withAlpha(0.18f));
+				g.fillRoundedRectangle(x, 2.0f, boxW - 1.0f, boxH - 1.0f, 1.5f);
+				g.setColour(active2 ? UI::deck2Accent : UI::deck2Accent.withAlpha(0.18f));
+				g.fillRoundedRectangle(x, 3.0f + boxH, boxW - 1.0f, boxH - 1.0f, 1.5f);
+			}
+		}
+
+	private:
+		int deck1Beat = -1;
+		int deck2Beat = -1;
+	};
+
+	PhaseMeter phaseMeter;
+	juce::TextButton zoomOutButton{ "-" };
+	juce::TextButton zoomInButton{ "+" };
+
+	/// Set shared zoom window (seconds) for both zoomed waveform strips.
+	void applySharedZoom(double windowSeconds);
 
 	/// Cross-deck beat-sync manager (master/slave coordinator).
 	BeatSyncManager beatSyncManager;
@@ -171,10 +218,10 @@ private:
 	bool startAtFirstHotCueSetting = false;
 
 	/// Instance of DeckGUI class for the left DJ Deck.
-	DeckGUI deckGUI1{ &audioEngine.getPlayer(0), formatManager, thumbCache,&zoomedDisplay1 , library, UI::deck1Accent, &beatSyncManager, 0, &audioEngine };
+	DeckGUI deckGUI1{ &audioEngine.getPlayer(0), formatManager, &zoomedDisplay1, library, UI::deck1Accent, &beatSyncManager, 0, &audioEngine };
 
 	/// Instance of DeckGUI class for the right DJ Deck.
-	DeckGUI deckGUI2{ &audioEngine.getPlayer(1), formatManager, thumbCache,&zoomedDisplay2 , library, UI::deck2Accent, &beatSyncManager, 1, &audioEngine };
+	DeckGUI deckGUI2{ &audioEngine.getPlayer(1), formatManager, &zoomedDisplay2, library, UI::deck2Accent, &beatSyncManager, 1, &audioEngine };
 
 	/// Shared action dispatcher routing mouse, MIDI and keyboard actions (Plan 05).
 	Control::ActionDispatcher actionDispatcher{ &audioEngine, &deckGUI1.getController(), &deckGUI2.getController() };

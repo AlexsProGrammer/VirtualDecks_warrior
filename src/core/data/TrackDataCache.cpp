@@ -389,20 +389,25 @@ void TrackDataCache::updateAsync(const juce::String& fileHash,
 }
 
 //==============================================================================
-// Waveform band data - binary on-disk format:
-//   [4 bytes] magic 'B','N','D','1'
-//   [4 bytes] little-endian uint32 frame count
-//   [4*N    ] BandFrame { low, mid, high, amp } as raw uint8 quadruplets
+// Waveform data v2 - binary on-disk format:
+//   [4 bytes] magic 'B','N','D','2' (old 'BND1' files are ignored & replaced)
+//   [8 bytes] double durationSeconds
+//   [4 bytes] uint32 numLevels (3)
+//   For each level:
+//     [8 bytes] double framesPerSecond
+//     [4 bytes] uint32 frameCount
+//     [4*N    ] BandFrame { low, mid, high, amp } as raw uint8 quadruplets
 //==============================================================================
 
 namespace {
 	constexpr char kBandMagic0 = 'B';
 	constexpr char kBandMagic1 = 'N';
 	constexpr char kBandMagic2 = 'D';
-	constexpr char kBandMagic3 = '1';
+	constexpr char kBandMagic3 = '2';
+	constexpr int  kMaxFramesPerLevel = 500000;
 }
 
-std::shared_ptr<const std::vector<BandFrame>>
+std::shared_ptr<const WaveformData>
 TrackDataCache::loadBands(const juce::String& fileHash)
 {
 	const juce::File file = getBandsFile(fileHash);
@@ -419,39 +424,72 @@ TrackDataCache::loadBands(const juce::String& fileHash)
 	    || magic[2] != kBandMagic2 || magic[3] != kBandMagic3)
 		return nullptr;
 
-	const int frameCount = (int)in.readInt();
-	if (frameCount <= 0 || frameCount > 1000000)
+	auto data = std::make_shared<WaveformData>();
+	data->durationSeconds = in.readDouble();
+	if (! std::isfinite(data->durationSeconds) || data->durationSeconds <= 0.0)
 		return nullptr;
 
-	auto bands = std::make_shared<std::vector<BandFrame>>();
-	bands->resize((size_t)frameCount);
-	const int bytesExpected = frameCount * (int)sizeof(BandFrame);
-	const int bytesRead = in.read(bands->data(), bytesExpected);
-	if (bytesRead != bytesExpected)
+	const int numLevels = (int) in.readInt();
+	if (numLevels != (int) data->levels.size())
 		return nullptr;
 
-	return std::shared_ptr<const std::vector<BandFrame>>(std::move(bands));
+	for (int l = 0; l < numLevels; ++l)
+	{
+		auto& lvl = data->levels[(size_t) l];
+		lvl.framesPerSecond = in.readDouble();
+		const int frameCount = (int) in.readInt();
+		if (! std::isfinite(lvl.framesPerSecond) || lvl.framesPerSecond <= 0.0
+		    || frameCount < 0 || frameCount > kMaxFramesPerLevel)
+			return nullptr;
+
+		if (frameCount > 0)
+		{
+			lvl.frames.resize((size_t) frameCount);
+			const int bytesExpected = frameCount * (int) sizeof(BandFrame);
+			const int bytesRead = in.read(lvl.frames.data(), bytesExpected);
+			if (bytesRead != bytesExpected)
+				return nullptr;
+		}
+	}
+
+	data->isComplete    = true;
+	data->filledSeconds = data->durationSeconds;
+	if (data->empty())
+		return nullptr;
+
+	return std::shared_ptr<const WaveformData>(std::move(data));
 }
 
 void TrackDataCache::saveBands(const juce::String& fileHash,
-                               const std::vector<BandFrame>& bands)
+                               const WaveformData& data)
 {
-	if (bands.empty())
+	if (data.empty() || data.durationSeconds <= 0.0)
 		return;
 
 	const juce::File file = getBandsFile(fileHash);
 	if (file == juce::File())
 		return;
 
+	size_t totalBytes = 4 + 8 + 4;
+	for (const auto& lvl : data.levels)
+		totalBytes += 8 + 4 + lvl.frames.size() * sizeof(BandFrame);
+
 	juce::MemoryBlock buf;
-	buf.ensureSize(8 + bands.size() * sizeof(BandFrame));
+	buf.ensureSize(totalBytes);
 	juce::MemoryOutputStream out(buf, false);
 	out.writeByte(kBandMagic0);
 	out.writeByte(kBandMagic1);
 	out.writeByte(kBandMagic2);
 	out.writeByte(kBandMagic3);
-	out.writeInt(static_cast<int>(bands.size()));
-	out.write(bands.data(), bands.size() * sizeof(BandFrame));
+	out.writeDouble(data.durationSeconds);
+	out.writeInt(static_cast<int>(data.levels.size()));
+	for (const auto& lvl : data.levels)
+	{
+		out.writeDouble(lvl.framesPerSecond);
+		out.writeInt(static_cast<int>(lvl.frames.size()));
+		if (! lvl.frames.empty())
+			out.write(lvl.frames.data(), lvl.frames.size() * sizeof(BandFrame));
+	}
 	out.flush();
 
 	SafeFileWriter::writeFileSafely(file, buf.getData(), buf.getSize());

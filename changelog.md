@@ -2,6 +2,40 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.18] - 2027-01-01
+
+Plan 12 – Waveforms and loading speed (`H35`, `H36`, `H42`, `M24`).
+
+### Added
+- **Multi-resolution shared `WaveformData` (`src/core/analysis/WaveformBandAnalyzer.{h,cpp}`, `src/core/data/TrackDataCache.{h,cpp}`):**
+  - Added 3-level mipmap waveform data (`150`, `40`, and `5` frames/s) computed once directly from the decoded in-memory `TrackBuffer` (falling back to streaming only for tracks over 20 minutes).
+  - Upgraded `.bands` cache format to version 2 (`BND2`); old `BND1` files are ignored and replaced on next save.
+  - Added progressive left-to-right fill callbacks while waveform analysis runs.
+  - Added shared pure coordinate math helpers (`visibleWindowSeconds`, `timeToPixel`, `pixelToTime`, `dragDeltaSeconds`, `selectLevel`, `sampleRange`).
+- **Real-time scratch velocity and pitch bend (`src/core/audio/TrackSource.h`, `src/core/audio/DJAudioPlayer.{h,cpp}`):**
+  - Added forward/backward fractional-position scratching in `TrackSource` with smooth ~50 ms return to normal playback after release.
+  - Added temporary pitch-bend delta support in `DJAudioPlayer` for outer-ring jog wheel nudging (±4%).
+- **Shared phase meter and zoom controls (`src/MainComponent.{h,cpp}`):**
+  - Added a 4-beat-per-deck `PhaseMeter` centred on the shared edge between the two stacked zoomed waveforms.
+  - Added `-` / `+` zoom buttons sharing the zoom window across both decks.
+- **Plan 12 unit tests (`tests/EngineTests.cpp`, `tests/CMakeLists.txt`):**
+  - Added tests covering `timeToPixel` ↔ `pixelToTime` round-trips across zoom levels and tempos, track-length-independent beat spacing, drag delta symmetry, LOD selection, and `.bands` v2 save/load round-trip.
+
+### Changed
+- **Viewport-only zoomed waveform rendering (`src/ui/waveforms/ZoomedWaveform.{h,cpp}`):**
+  - Removed the up-to-32,000 px full-track `stripCache` image; replaced with a viewport-sized scrolling cache using `moveImageSection` to shift existing columns and redraw only newly exposed edges.
+  - Removed `juce::AudioThumbnail` and `juce::AudioThumbnailCache` across `WaveformDisplay`, `ZoomedWaveform`, `JogWheel`, `DeckGUI`, and `MainComponent`.
+  - Replaced timer polling with `juce::VBlankAttachment` and inter-block position estimation for monitor-synced scrolling.
+  - Switched zoomed displays to a fixed shared window in seconds (default `8.0 s`, range `1–32 s`), adjusted by mouse wheel or `-`/`+` buttons for both decks together, and tempo-corrected so beats at the same effective BPM align.
+  - Drew minor beat ticks toward the shared centre edge with stronger bar lines; hid minor ticks when beat spacing falls below `4 px`.
+- **Direct waveform and jog wheel interaction (`src/ui/waveforms/ZoomedWaveform.{h,cpp}`, `src/ui/waveforms/JogWheel.{h,cpp}`, `src/ui/decks/DeckGUI.cpp`):**
+  - Handled mouse events directly via callbacks instead of polling in `DeckGUI::timerCallback()` so short clicks are not lost.
+  - Kept the dragged point under the cursor on the zoomed waveform (`deltaSecs = -dx / width * visibleSeconds`).
+  - Updated `JogWheel` to `1.8 s` per full rotation with wrapped angle deltas, inner-disc **scratch** mode, and outer-ring **bend** mode (±4%).
+- **Overview waveform polish (`src/ui/waveforms/WaveformDisplay.{h,cpp}`):**
+  - Set `waveformCacheDirty = true` on new waveform data (`M24`) and called `repaint()` in `mouseExit()` to clear stale hover lines.
+  - Shaded the already-played portion, displayed a timestamp tooltip at the mouse cursor, and used unified numbered cue colours across overview and zoomed displays.
+
 ## [0.9.17] - 2027-01-01
 
 Plan 11 – Library and safe loading (`H33`, `H34`, `H38`, `M15`, `M23`).

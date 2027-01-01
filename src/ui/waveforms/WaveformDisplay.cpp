@@ -1,363 +1,301 @@
-
-#include "../../utilities/UIConstants.h"
 #include "WaveformDisplay.h"
+#include "../../utilities/UIConstants.h"
+#include <cmath>
 
 //==============================================================================
 
-/**
- * Implementation of a constructor for WaveformDisplay
- *
- * Initializes data members and configure component details
- *
- */
-WaveformDisplay::WaveformDisplay(juce::AudioFormatManager& formatManagerToUse, juce::AudioThumbnailCache& cacheToUse, juce::Colour _colour) : audioThumb(50, formatManagerToUse, cacheToUse), position(0), theme(_colour)
-{
-	audioThumb.addChangeListener(this);
-}
-
-/**
- * Implementation of a destructor for WaveformDisplay
- *
- */
-WaveformDisplay::~WaveformDisplay()
+WaveformDisplay::WaveformDisplay(juce::Colour _colour)
+	: theme(_colour)
 {
 }
 
+WaveformDisplay::~WaveformDisplay() = default;
+
 //==============================================================================
 
-/**
- * Implementation of getPosition method for WaveformDisplay
- *
- * Returns the position data member
- *
- */
-double WaveformDisplay::getPosition() {
-	return position;
+void WaveformDisplay::loadTrack(const track& t)
+{
+	isLoaded           = t.url.isValid();
+	songNameLoaded     = isLoaded ? t.title : juce::String();
+	trackDefaultBpm    = isLoaded ? t.bpm   : 0.0;
+	totalLengthSecs    = isLoaded ? juce::jmax(0.0, (double) t.length) : 0.0;
+	position           = 0.0;
+	cueTargets.clear();
+	waveformData       = nullptr;
+	waveformCacheDirty = true;
+	repaint();
 }
 
-/**
- * Implementation of isSliderDragged method for WaveformDisplay
- *
- * Returns the sliderIsDragged data member
- *
- */
-bool WaveformDisplay::isSliderDragged() {
-	return sliderIsDragged;
-};
-
-/**
- * Implementation of isFileLoaded method for WaveformDisplay
- *
- * Returns the isLoaded data member
- *
- */
-bool WaveformDisplay::isFileLoaded() {
-	return isLoaded;
-};
-
-//==============================================================================
-
-/**
- * Implementation of loadTrack method for WaveformDisplay
- *
- * Calls loadURL using the track object's url data member
- * and stores the loaded song name
- *
- */
-void WaveformDisplay::loadTrack(track track) {
-	loadURL(track.url);
-	if (isLoaded) {
-		songNameLoaded = track.title;
-		trackDefaultBpm = track.bpm;
-	}
-};
-
-//==============================================================================
-
-/**
- * Implementation of setPositionRelative method for WaveformDisplay
- *
- * Sets the relative position playhead of the component and repaints the component
- *
- */
-void WaveformDisplay::setPositionRelative(double pos) {
-	if (pos != position) {
-		position = pos;
+void WaveformDisplay::setTotalLengthSeconds(double lengthSecs)
+{
+	const double safe = juce::jmax(0.0, lengthSecs);
+	if (std::abs(totalLengthSecs - safe) > 1e-4)
+	{
+		totalLengthSecs    = safe;
+		waveformCacheDirty = true;
 		repaint();
 	}
 }
 
-/**
- * Implementation of setCuePoints method for WaveformDisplay
- *
- * Updates the cueTargets data member with std::pairs containing
- * the cue positions and cue colours.
- *
- */
-void WaveformDisplay::setCuePoints(const std::array<Control::CuePoint, 6>& cues) {
-	cueTargets.clear();
-	for (const auto& cue : cues)
+void WaveformDisplay::setPositionRelative(double pos)
+{
+	const double clamped = juce::jlimit(0.0, 1.0, pos);
+	if (std::abs(clamped - position) > 1e-6)
 	{
-		if (cue.isSet())
-			cueTargets.push_back(cue);
+		position = clamped;
+		repaint();
+	}
+}
+
+void WaveformDisplay::setCuePoints(const std::array<Control::CuePoint, 6>& cues)
+{
+	cueTargets.clear();
+	for (int i = 0; i < (int) cues.size(); ++i)
+	{
+		if (cues[(size_t) i].isSet())
+			cueTargets.push_back({ i, cues[(size_t) i] });
 	}
 	repaint();
-};
+}
 
-/**
- * Implementation of setBeatGrid method for WaveformDisplay
- *
- * Updates the beat grid parameters used for rendering beat lines.
- */
-void WaveformDisplay::setBeatGrid(double bpm, double offsetSecs, double speed) {
-	if (beatGridBpm != bpm || beatGridOffsetSecs != offsetSecs || speedRatio != speed) {
-		beatGridBpm = bpm;
+void WaveformDisplay::setBeatGrid(double bpm, double offsetSecs, double speed)
+{
+	if (beatGridBpm != bpm || beatGridOffsetSecs != offsetSecs || speedRatio != speed)
+	{
+		beatGridBpm        = bpm;
 		beatGridOffsetSecs = offsetSecs;
-		speedRatio = speed;
+		speedRatio         = speed;
 		repaint();
 	}
-};
+}
 
-/**
- * Implementation of setLoopRegion method for WaveformDisplay
- *
- * Updates the loop region parameters used for rendering the loop highlight.
- */
-void WaveformDisplay::setLoopRegion(double inRelative, double outRelative, bool active) {
-	if (loopInRel != inRelative || loopOutRel != outRelative || loopIsActive != active) {
-		loopInRel = inRelative;
-		loopOutRel = outRelative;
+void WaveformDisplay::setLoopRegion(double inRelative, double outRelative, bool active)
+{
+	if (loopInRel != inRelative || loopOutRel != outRelative || loopIsActive != active)
+	{
+		loopInRel    = inRelative;
+		loopOutRel   = outRelative;
 		loopIsActive = active;
 		repaint();
 	}
-};
+}
 
-void WaveformDisplay::setTransportCuePoint(double relativePos) {
+void WaveformDisplay::setTransportCuePoint(double relativePos)
+{
 	const double clamped = (relativePos >= 0.0 && relativePos <= 1.0) ? relativePos : -1.0;
-	if (transportCueRel != clamped) {
+	if (transportCueRel != clamped)
+	{
 		transportCueRel = clamped;
 		repaint();
 	}
 }
 
-/**
- * Implementation of setBandData for WaveformDisplay.
- *
- * Replaces the per-column 3-band colour table used by paint(). Pass nullptr
- * (or an empty data pointer) to revert to the theme-colour render path.
- * Rebuilds the cached fill paths so paint() can stay at 3 fillPath calls.
- */
-void WaveformDisplay::setBandData(BandDataPtr data) {
-	bandData = std::move(data);
-	rebuildBandPaths();
-	repaint();
-}
-
-/**
- * Implementation of rebuildBandPaths for WaveformDisplay.
- *
- * Builds three filled-area paths in normalised coordinates: x ∈ [0, numFrames],
- * y ∈ [-1, +1]. Each path traces the top edge left→right then mirrors back
- * along the bottom edge so a single fillPath() in paint produces a symmetric
- * band-stack shape.
- */
-void WaveformDisplay::rebuildBandPaths() {
-	bandPathLow.clear();
-	bandPathMid.clear();
-	bandPathHigh.clear();
-
-	if (bandData == nullptr || bandData->empty())
-		return;
-
-	const auto& frames = *bandData;
-	const int n = (int)frames.size();
-	constexpr float invByte = 1.0f / 255.0f;
-
-	// 3-tap [0.25, 0.5, 0.25] smoothing kernel applied at path-build time -
-	// removes the visible 50 ms steps and produces fluent rounded shapes
-	// without costing anything at paint time.
-	auto smoothed = [&](int i, auto raw) {
-		const int iL = (i > 0) ? i - 1 : i;
-		const int iR = (i + 1 < n) ? i + 1 : i;
-		return 0.25f * raw(iL) + 0.5f * raw(i) + 0.25f * raw(iR);
-	};
-
-	auto buildPath = [&](juce::Path& p, auto raw) {
-		p.preallocateSpace((n + 1) * 6);
-		p.startNewSubPath(0.0f, -smoothed(0, raw));
-		for (int i = 1; i < n; ++i)
-			p.lineTo((float)i, -smoothed(i, raw));
-		for (int i = n - 1; i >= 0; --i)
-			p.lineTo((float)i, +smoothed(i, raw));
-		p.closeSubPath();
-	};
-
-	buildPath(bandPathLow,  [&](int i) { return frames[(size_t)i].low  * invByte; });
-	buildPath(bandPathMid,  [&](int i) { return frames[(size_t)i].mid  * invByte; });
-	buildPath(bandPathHigh, [&](int i) { return frames[(size_t)i].high * invByte; });
-}
-
-/**
- * Implementation of drawBandWaveform for WaveformDisplay.
- *
- * Renders the cached band paths into `bounds`, mapping the time window
- * [t0Sec, t1Sec] of the loaded track to the rectangle's full width via a
- * single AffineTransform per band - three fillPath calls total regardless
- * of frame count or zoom level.
- *
- * Colour palette mirrors Pioneer rekordbox:
- *   low  = blue  (behind, fully opaque),
- *   mid  = orange (overlaid, slight alpha),
- *   high = white (top, slight alpha).
- */
-void WaveformDisplay::drawBandWaveform(juce::Graphics& g,
-                                       juce::Rectangle<int> bounds,
-                                       double t0Sec,
-                                       double t1Sec) const
+void WaveformDisplay::setWaveformData(WaveformDataPtr data)
 {
-	if (bandData == nullptr || bandData->empty() || bandPathLow.isEmpty())
-		return;
-
-	const double total = audioThumb.getTotalLength();
-	if (total <= 0.0 || t1Sec <= t0Sec)
-		return;
-
-	const int n = (int)bandData->size();
-	const float frameStart = (float)juce::jlimit(0.0, (double)n, t0Sec / total * n);
-	const float frameEnd   = (float)juce::jlimit(0.0, (double)n, t1Sec / total * n);
-	if (frameEnd <= frameStart + 1e-3f)
-		return;
-
-	const float w = (float)bounds.getWidth();
-	const float h = (float)bounds.getHeight();
-	const float cy = (float)bounds.getCentreY();
-	const float sx = w / (frameEnd - frameStart);
-	const float sy = h * 0.45f; // 90% of half-height; leaves a little headroom
-
-	const auto trans = juce::AffineTransform::translation(-frameStart, 0.0f)
-	                       .scaled(sx, sy)
-	                       .translated((float)bounds.getX(), cy);
-
-	// Pioneer-style 3-colour palette.
-	const juce::Colour kLow  = juce::Colour::fromRGB( 50, 130, 230); // blue
-	const juce::Colour kMid  = juce::Colour::fromRGB(255, 145,  35); // orange
-	const juce::Colour kHigh = juce::Colour::fromRGB(245, 245, 245); // white
-
-	g.setColour(kLow);
-	g.fillPath(bandPathLow, trans);
-	g.setColour(kMid.withAlpha(0.85f));
-	g.fillPath(bandPathMid, trans);
-	g.setColour(kHigh.withAlpha(0.85f));
-	g.fillPath(bandPathHigh, trans);
+	waveformData       = std::move(data);
+	waveformCacheDirty = true; // M24: always invalidate cached image when new data arrives
+	if (waveformData != nullptr && waveformData->durationSeconds > 0.0)
+		totalLengthSecs = waveformData->durationSeconds;
+	repaint();
 }
 
 //==============================================================================
 
-/**
- * Implementation of paint method for WaveformDisplay
- *
- * Checks if track is loaded onto component.
- * Upon loading, calls the drawChannel method on audioThumb to
- * draw the waveform.
- * Cue point data containing time stamps are drawn on the component as
- * vertical lines.
- */
+void WaveformDisplay::drawBandColumn(juce::Graphics& g,
+                                     int x,
+                                     float cy,
+                                     float maxHalfH,
+                                     const BandFrame& f) noexcept
+{
+	constexpr float invByte = 1.0f / 255.0f;
+	const float lowH  = (float) f.low  * invByte * maxHalfH;
+	const float midH  = (float) f.mid  * invByte * maxHalfH;
+	const float highH = (float) f.high * invByte * maxHalfH;
+
+	// Pioneer-style 3-band stack: blue low, orange mid, white high.
+	if (lowH > 0.5f)
+	{
+		g.setColour(juce::Colour::fromRGB(50, 130, 230));
+		g.fillRect((float) x, cy - lowH, 1.0f, lowH * 2.0f);
+	}
+	if (midH > 0.5f)
+	{
+		g.setColour(juce::Colour::fromRGB(255, 145, 35).withAlpha(0.85f));
+		g.fillRect((float) x, cy - midH, 1.0f, midH * 2.0f);
+	}
+	if (highH > 0.5f)
+	{
+		g.setColour(juce::Colour::fromRGB(245, 245, 245).withAlpha(0.85f));
+		g.fillRect((float) x, cy - highH, 1.0f, highH * 2.0f);
+	}
+}
+
+juce::String WaveformDisplay::formatTime(double secs)
+{
+	const double clamped = juce::jmax(0.0, secs);
+	const int totalInt = (int) std::floor(clamped);
+	const int mins = totalInt / 60;
+	const int rem  = totalInt % 60;
+	return juce::String(mins) + ":" + juce::String(rem).paddedLeft('0', 2);
+}
+
+//==============================================================================
+
 void WaveformDisplay::paint(juce::Graphics& g)
 {
+	const int W = getWidth();
+	const int H = getHeight();
+	if (W <= 0 || H <= 0)
+		return;
+
 	g.fillAll(getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId));
 	g.setColour(juce::Colours::grey);
 	g.drawRect(getLocalBounds(), 1);
 
-	g.setColour(theme);
-	if (isLoaded) {
-		// Rebuild waveform cache only when thumbnail data changed or size changed.
-		if (waveformCacheDirty ||
-		    waveformCache.getWidth()  != getWidth() ||
-		    waveformCache.getHeight() != getHeight())
+	if (! isLoaded)
+	{
+		g.setColour(theme);
+		g.setFont(18.0f);
+		g.drawText("File not loaded...", getLocalBounds(),
+		           juce::Justification::centred, true);
+		return;
+	}
+
+	// Rebuild overview image cache only when data or size changes.
+	if (waveformCacheDirty || waveformCache.getWidth() != W || waveformCache.getHeight() != H)
+	{
+		waveformCache = juce::Image(juce::Image::RGB, W, H, true);
+		juce::Graphics cg(waveformCache);
+		cg.fillAll(getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId));
+
+		const float cy       = (float) H * 0.5f;
+		const float maxHalfH = (float) H * 0.44f;
+
+		if (waveformData != nullptr && ! waveformData->empty() && totalLengthSecs > 0.0)
 		{
-			waveformCache = juce::Image(juce::Image::RGB, getWidth(), getHeight(), true);
-			juce::Graphics cg(waveformCache);
-			cg.fillAll(getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId));
-			cg.setColour(theme);
-			if (bandData != nullptr && ! bandData->empty()) {
-				drawBandWaveform(cg, getLocalBounds(), 0.0, audioThumb.getTotalLength());
+			const double pxPerSec = (double) W / totalLengthSecs;
+			const auto& level = waveformData->selectLevel(pxPerSec);
+			const double filledRatio = waveformData->isComplete
+				? 1.0
+				: juce::jlimit(0.0, 1.0, waveformData->filledSeconds / totalLengthSecs);
+			const int filledPx = (int) std::ceil(filledRatio * (double) W);
+
+			for (int x = 0; x < filledPx; ++x)
+			{
+				const double t0 = ((double) x / (double) W) * totalLengthSecs;
+				const double t1 = ((double) (x + 1) / (double) W) * totalLengthSecs;
+				const BandFrame f = WaveformData::sampleRange(level, t0, t1);
+				drawBandColumn(cg, x, cy, maxHalfH, f);
 			}
-			else {
-				audioThumb.drawChannel(cg, getLocalBounds(), 0, audioThumb.getTotalLength(), 0, 0.55);
+
+			// Placeholder centre line for the portion still being analysed.
+			if (filledPx < W)
+			{
+				cg.setColour(theme.withAlpha(0.28f));
+				cg.fillRect(filledPx, (int) cy - 1, W - filledPx, 2);
 			}
-			waveformCacheDirty = false;
+		}
+		else
+		{
+			// Placeholder while waveform is computed in the background.
+			cg.setColour(theme.withAlpha(0.25f));
+			cg.fillRect(0, (int) cy - 1, W, 2);
 		}
 
-		// Blit cached waveform (zero cost, just a memcpy).
-		g.drawImageAt(waveformCache, 0, 0);
+		waveformCacheDirty = false;
+	}
 
-		// Draw text overlays on top of the waveform.
-		g.setFont(juce::Font(juce::FontOptions(11.0f)));
-		g.setColour(juce::Colours::white.withAlpha(0.85f));
-		g.drawText(songNameLoaded, 5, 3, getWidth() * 3 / 4, 14, juce::Justification::left, true);
-		if (trackDefaultBpm > 0.0) {
-			juce::String bpmText = juce::String(trackDefaultBpm, 1) + " BPM";
-			g.drawText(bpmText, getWidth() * 3 / 4, 3, getWidth() / 4 - 4, 14, juce::Justification::right, false);
-		}
+	g.drawImageAt(waveformCache, 0, 0);
 
-		// Draw dynamic overlays (playhead, hover, cues, loop) on top.
-		g.setColour(juce::Colours::lightgreen);
-		g.drawRect(position * getWidth(), 0, 1, getHeight());
+	// Shade the portion of the track already played.
+	const float playheadX = (float) (position * (double) W);
+	if (playheadX > 0.5f)
+	{
+		g.setColour(juce::Colours::black.withAlpha(0.42f));
+		g.fillRect(0.0f, 0.0f, playheadX, (float) H);
+	}
 
-		if (mouseEntered) {
-			g.setColour(juce::Colours::white);
-			g.drawRect(prevX, 0, 1, getHeight());
-		}
+	// Track title and BPM overlay.
+	g.setFont(juce::Font(juce::FontOptions(11.0f)));
+	g.setColour(juce::Colours::white.withAlpha(0.88f));
+	g.drawText(songNameLoaded, 5, 3, W * 3 / 4, 14, juce::Justification::left, true);
+	if (trackDefaultBpm > 0.0)
+	{
+		const juce::String bpmText = juce::String(trackDefaultBpm, 1) + " BPM";
+		g.drawText(bpmText, W * 3 / 4, 3, W / 4 - 4, 14, juce::Justification::right, false);
+	}
 
-		for (const auto& cue : cueTargets) {
-			g.setColour(juce::Colour::fromHSL(cue.hue, 1.0f, 0.5f, 1.0f));
-			g.drawRect(cue.relativePos * getWidth(), 0, 1, getHeight());
-		}
+	// Loop region highlight.
+	if (loopInRel >= 0.0)
+	{
+		const float loopX1 = (float) (loopInRel * W);
+		g.setColour(juce::Colours::blue);
+		g.drawLine(loopX1, 0.0f, loopX1, (float) H, 2.0f);
 
-		// Draw dedicated transport CUE marker (amber line + top flag)
-		if (transportCueRel >= 0.0 && transportCueRel <= 1.0) {
-			const float cx = static_cast<float>(transportCueRel * getWidth());
-			const juce::Colour cueCol(0xffff9f1c);
-			g.setColour(cueCol);
-			g.drawLine(cx, 0.0f, cx, static_cast<float>(getHeight()), 2.0f);
-			juce::Path flag;
-			flag.addTriangle(cx - 4.0f, 0.0f, cx + 4.0f, 0.0f, cx, 7.0f);
-			g.fillPath(flag);
-		}
-
-		// Draw loop region highlight
-		if (loopInRel >= 0.0) {
-			float loopX1 = static_cast<float>(loopInRel * getWidth());
-			// Always draw the IN marker as an blue line
-			g.setColour(juce::Colours::blue);
-			g.drawLine(loopX1, 0.0f, loopX1, static_cast<float>(getHeight()), 2.0f);
-
-			if (loopOutRel > loopInRel) {
-				float loopX2 = static_cast<float>(loopOutRel * getWidth());
-				juce::Colour loopColour = loopIsActive
-					? juce::Colours::limegreen.withAlpha(0.25f)
-					: juce::Colours::blue.withAlpha(0.20f);
-				g.setColour(loopColour);
-				g.fillRect(loopX1, 0.0f, loopX2 - loopX1, static_cast<float>(getHeight()));
-				// Draw boundary lines
-				juce::Colour lineColour = loopIsActive ? juce::Colours::limegreen : juce::Colours::blue;
-				g.setColour(lineColour);
-				g.drawLine(loopX1, 0.0f, loopX1, static_cast<float>(getHeight()), 2.0f);
-				g.drawLine(loopX2, 0.0f, loopX2, static_cast<float>(getHeight()), 2.0f);
-			}
+		if (loopOutRel > loopInRel)
+		{
+			const float loopX2 = (float) (loopOutRel * W);
+			g.setColour(loopIsActive ? juce::Colours::limegreen.withAlpha(0.25f)
+			                         : juce::Colours::blue.withAlpha(0.20f));
+			g.fillRect(loopX1, 0.0f, loopX2 - loopX1, (float) H);
+			g.setColour(loopIsActive ? juce::Colours::limegreen : juce::Colours::blue);
+			g.drawLine(loopX1, 0.0f, loopX1, (float) H, 2.0f);
+			g.drawLine(loopX2, 0.0f, loopX2, (float) H, 2.0f);
 		}
 	}
-	else {
-		g.setFont(20.0f);
-		g.drawText("File not loaded...", getLocalBounds(),
-			juce::Justification::centred, true);
+
+	// Numbered hot cue markers using unified colours.
+	g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+	for (const auto& entry : cueTargets)
+	{
+		const float cx = (float) (entry.cue.relativePos * W);
+		const juce::Colour col = cueColourForIndex(entry.index, entry.cue.hue);
+		g.setColour(col);
+		g.drawLine(cx, 0.0f, cx, (float) H, 1.5f);
+		g.fillRoundedRectangle(cx - 5.0f, (float) H - 12.0f, 10.0f, 11.0f, 2.0f);
+		g.setColour(juce::Colours::black);
+		g.drawText(juce::String(entry.index + 1),
+		           juce::Rectangle<float>(cx - 5.0f, (float) H - 12.0f, 10.0f, 11.0f),
+		           juce::Justification::centred, false);
+	}
+
+	// Dedicated transport CUE marker (amber line + top flag).
+	if (transportCueRel >= 0.0 && transportCueRel <= 1.0)
+	{
+		const float cx = (float) (transportCueRel * W);
+		const juce::Colour cueCol(0xffff9f1c);
+		g.setColour(cueCol);
+		g.drawLine(cx, 0.0f, cx, (float) H, 2.0f);
+		juce::Path flag;
+		flag.addTriangle(cx - 4.0f, 0.0f, cx + 4.0f, 0.0f, cx, 7.0f);
+		g.fillPath(flag);
+	}
+
+	// Playhead line.
+	g.setColour(juce::Colours::lightgreen);
+	g.fillRect(playheadX, 0.0f, 1.5f, (float) H);
+
+	// Mouse hover line + time tooltip.
+	if (mouseEntered && prevX >= 0.0 && prevX <= (double) W)
+	{
+		g.setColour(juce::Colours::white.withAlpha(0.8f));
+		g.drawVerticalLine((int) prevX, 0.0f, (float) H);
+
+		if (totalLengthSecs > 0.0)
+		{
+			const double hoverSecs = (prevX / (double) W) * totalLengthSecs;
+			const juce::String tip = formatTime(hoverSecs);
+			const int tipW = 38;
+			const int tipX = juce::jlimit(2, juce::jmax(2, W - tipW - 2), (int) prevX - tipW / 2);
+			g.setColour(juce::Colours::black.withAlpha(0.78f));
+			g.fillRoundedRectangle((float) tipX, (float) H - 16.0f, (float) tipW, 14.0f, 3.0f);
+			g.setColour(juce::Colours::white);
+			g.setFont(juce::Font(juce::FontOptions(10.0f)));
+			g.drawText(tip, tipX, H - 16, tipW, 14, juce::Justification::centred, false);
+		}
 	}
 }
 
-/**
- * Implementation of resized method for WaveformDisplay
- *
- */
 void WaveformDisplay::resized()
 {
 	waveformCacheDirty = true;
@@ -365,129 +303,79 @@ void WaveformDisplay::resized()
 
 //==============================================================================
 
-/**
- * Implementation of changeListenerCallback method for WaveformDisplay
- *
- * Calls repaint function to draw the component again.
- *
- */
-void WaveformDisplay::changeListenerCallback(juce::ChangeBroadcaster* source) {
-	waveformCacheDirty = true;
-	repaint();
-}
-
-//==============================================================================
-
-/**
- * Implementation of mouseMove method for WaveformDisplay
- *
- * Sets the mouseEntered data member to true
- * Updates the prevX data member with the mouse X position
- * and calls repaint
- *
- */
-void WaveformDisplay::mouseMove(const juce::MouseEvent& e) {
+void WaveformDisplay::mouseMove(const juce::MouseEvent& e)
+{
 	mouseEntered = true;
-	if (isEnabled() && prevX != e.x) {
-		prevX = e.x;
+	if (isEnabled() && prevX != (double) e.x)
+	{
+		prevX = (double) e.x;
 		repaint();
 	}
-};
+}
 
-/**
- * Implementation of mouseExit method for WaveformDisplay
- *
- * Sets the mouseEntered data member to false.
- *
- */
-void WaveformDisplay::mouseExit(const juce::MouseEvent& e) {
+void WaveformDisplay::mouseExit(const juce::MouseEvent& e)
+{
+	juce::ignoreUnused(e);
 	mouseEntered = false;
-};
+	repaint(); // Plan 12 Step 5: clear stale hover marker
+}
 
-/**
- * Implementation of mouseDown method for WaveformDisplay
- *
- * Sets it's slider value and relative position using the mouse X position
- * Sets sliderIsDragged to true
- */
-void WaveformDisplay::mouseDown(const juce::MouseEvent& e) {
-	if (!isEnabled() || getWidth() <= 0)
+void WaveformDisplay::mouseDown(const juce::MouseEvent& e)
+{
+	if (! isEnabled() || getWidth() <= 0 || ! isLoaded)
 		return;
 
 	// Plan 11 (H34): when a deck is playing and single-click jumping is off,
 	// ignore plain clicks and only jump on Ctrl/Cmd+click or after dragging.
 	const bool forceJump = e.mods.isCtrlDown() || e.mods.isCommandDown();
-	if (deckIsPlaying && !clickJumpsWhilePlaying && !forceJump) {
+	if (deckIsPlaying && ! clickJumpsWhilePlaying && ! forceJump)
+	{
 		awaitingDragSeek = true;
 		mouseDownX = e.x;
 		return;
 	}
 
 	awaitingDragSeek = false;
-	sliderIsDragged = true;
-	setValue(juce::jlimit(0.0, 1.0, (double)e.x / (double)getWidth()));
-	setPositionRelative(getValue());
+	sliderIsDragged  = true;
+	const double rel = juce::jlimit(0.0, 1.0, (double) e.x / (double) getWidth());
+	setValue(rel, juce::dontSendNotification);
+	setPositionRelative(rel);
+	if (onDragStart)
+		onDragStart();
+	if (onSeekRelative)
+		onSeekRelative(rel);
 }
 
-/**
- * Implementation of mouseDrag method for WaveformDisplay
- *
- * Does the same thing as MouseDown. But updates the prevX data member
- *
- */
-void WaveformDisplay::mouseDrag(const juce::MouseEvent& e) {
-	if (!isEnabled() || getWidth() <= 0)
+void WaveformDisplay::mouseDrag(const juce::MouseEvent& e)
+{
+	if (! isEnabled() || getWidth() <= 0 || ! isLoaded)
 		return;
 
-	prevX = e.x;
-	if (awaitingDragSeek) {
+	prevX = (double) e.x;
+	if (awaitingDragSeek)
+	{
 		if (std::abs(e.x - mouseDownX) < 4)
 			return;
 		awaitingDragSeek = false;
-		sliderIsDragged = true;
+		sliderIsDragged  = true;
+		if (onDragStart)
+			onDragStart();
 	}
 
 	sliderIsDragged = true;
-	setValue(juce::jlimit(0.0, 1.0, (double)e.x / (double)getWidth()));
-	setPositionRelative(getValue());
+	const double rel = juce::jlimit(0.0, 1.0, (double) e.x / (double) getWidth());
+	setValue(rel, juce::dontSendNotification);
+	setPositionRelative(rel);
+	if (onSeekRelative)
+		onSeekRelative(rel);
 }
 
-/**
- * Implementation of mouseUp method for WaveformDisplay
- *
- * Sets sliderIsDragged to false
- *
- */
-void WaveformDisplay::mouseUp(const juce::MouseEvent& e) {
+void WaveformDisplay::mouseUp(const juce::MouseEvent& e)
+{
 	juce::ignoreUnused(e);
+	const bool wasDragging = sliderIsDragged;
 	awaitingDragSeek = false;
-	sliderIsDragged = false;
+	sliderIsDragged  = false;
+	if (wasDragging && onDragEnd)
+		onDragEnd();
 }
-
-//==============================================================================
-
-/**
- * Implementation of loadURL method for WaveformDisplay
- *
- * Calls the setSource method on the audioThumb and
- * clears all previous track data on data members.
- *
- */
-void  WaveformDisplay::loadURL(juce::URL audioURL) {
-	isLoaded = false;
-	DBG("WaveformDispaly loadURL");
-	audioThumb.clear();
-	if (audioThumb.setSource(new juce::URLInputSource(audioURL))) {
-		DBG("Successfully loaded wfd");
-		isLoaded = true;
-		setPositionRelative(0);
-		cueTargets.clear();
-	}
-	else {
-		DBG("Failed loaded wfd");
-	}
-}
-
-//==============================================================================
-
-

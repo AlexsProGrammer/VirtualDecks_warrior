@@ -44,14 +44,13 @@ public:
 		* Class Constructor for DeckGUI, initializes member variables and configures component details.
 		*
 		* @param juce::AudioFormatManager reference that manages audio formats
-		* @param AudioThumbnailCache reference that manages a cache of juce::AudioThumbnail objects
 		* @param ZoomedWaveform pointer
 		* @param Library reference to load track selections
 		* @param juce::Colour that defines the theme colour of the component
 		* @param BeatSyncManager pointer for cross-deck sync coordination (may be null)
 		* @param deckIndex 0 for Deck 1, 1 for Deck 2
 	*/
-	DeckGUI(DJAudioPlayer* player, juce::AudioFormatManager& formatManagerToUse, juce::AudioThumbnailCache& cacheToUse, ZoomedWaveform* _zoomedDisplay, Library& _library, juce::Colour _colour, BeatSyncManager* _syncManager = nullptr, int _deckIndex = 0, AudioEngine* _audioEngine = nullptr);
+	DeckGUI(DJAudioPlayer* player, juce::AudioFormatManager& formatManagerToUse, ZoomedWaveform* _zoomedDisplay, Library& _library, juce::Colour _colour, BeatSyncManager* _syncManager = nullptr, int _deckIndex = 0, AudioEngine* _audioEngine = nullptr);
 
 	/**
 	 * Called by BeatSyncManager when sync-related state changes. Refreshes

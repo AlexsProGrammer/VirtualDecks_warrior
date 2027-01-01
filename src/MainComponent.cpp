@@ -60,7 +60,20 @@ MainComponent::MainComponent()
 	addAndMakeVisible(deckGUI2);
 	addAndMakeVisible(zoomedDisplay1);
 	addAndMakeVisible(zoomedDisplay2);
+	addAndMakeVisible(phaseMeter);
+	addAndMakeVisible(zoomOutButton);
+	addAndMakeVisible(zoomInButton);
 	addAndMakeVisible(crossFader);
+
+	// Plan 12 (H35): stacked strips with shared time scale and beat-tick orientation.
+	zoomedDisplay1.setIsTopDeck(true);
+	zoomedDisplay2.setIsTopDeck(false);
+	zoomedDisplay1.onZoomChanged = [this](double secs) { applySharedZoom(secs); };
+	zoomedDisplay2.onZoomChanged = [this](double secs) { applySharedZoom(secs); };
+	zoomOutButton.setTooltip("Zoom out both waveforms");
+	zoomInButton.setTooltip("Zoom in both waveforms");
+	zoomOutButton.onClick = [this]() { applySharedZoom(zoomedDisplay1.getWindowSeconds() * 1.25); };
+	zoomInButton.onClick  = [this]() { applySharedZoom(zoomedDisplay1.getWindowSeconds() * 0.80); };
 
 	// Per-deck library sidebars. Slide in from the opposite side of the deck
 	// when the user clicks that deck's load button.
@@ -793,9 +806,23 @@ void MainComponent::resized()
 	const int deckY = kDeckBaseY + getHeight() / kDeckGrowDivisor;
 	const int deckH = getHeight() - deckY;
 
-	// ── Waveform strips - full width ──────────────────────────────────────────
+	// ── Waveform strips - full width, stacked directly on top of each other ───
 	zoomedDisplay1.setBounds(0, 0,     getWidth(), zoomH);
 	zoomedDisplay2.setBounds(0, zoomH, getWidth(), zoomH);
+
+	// Shared phase meter (4 boxes per deck) centred on the divider edge.
+	constexpr int kPhaseW = 84;
+	constexpr int kPhaseH = 20;
+	phaseMeter.setBounds(getWidth() / 2 - kPhaseW / 2, zoomH - kPhaseH / 2, kPhaseW, kPhaseH);
+	phaseMeter.toFront(false);
+
+	// Shared zoom buttons (- / +) anchored at the right side of the divider.
+	constexpr int kZoomBtnW = 22;
+	constexpr int kZoomBtnH = 18;
+	zoomOutButton.setBounds(getWidth() - kZoomBtnW * 2 - 8, zoomH - kZoomBtnH / 2, kZoomBtnW, kZoomBtnH);
+	zoomInButton.setBounds (getWidth() - kZoomBtnW - 4,     zoomH - kZoomBtnH / 2, kZoomBtnW, kZoomBtnH);
+	zoomOutButton.toFront(false);
+	zoomInButton.toFront(false);
 
 	// ── Deck panels - carve out the centre mixer column ───────────────────────
 	const int deckW = (getWidth() - kMixerW) / 2;
@@ -1159,6 +1186,20 @@ void MainComponent::timerCallback()
 		undoToastLabel.setVisible(false);
 		undoToastBtn.setVisible(false);
 	}
+
+	// Plan 12 (H35): update shared 4-beat bar phase meter between zoomed waveforms.
+	auto computeBarBeat = [](const DJAudioPlayer& p) -> int {
+		if (! p.isLoaded()) return -1;
+		const double bpm = p.getBeatGrid().bpm;
+		if (bpm <= 0.0) return -1;
+		const double posSecs = p.getCurrentPositionSeconds();
+		const double beat = (posSecs - p.getBeatGrid().gridOffsetSecs) * (bpm / 60.0);
+		if (! std::isfinite(beat)) return -1;
+		const int bi = (int) std::floor(beat);
+		return ((bi % 4) + 4) % 4;
+	};
+	phaseMeter.setBeats(computeBarBeat(audioEngine.getPlayer(0)),
+	                    computeBarBeat(audioEngine.getPlayer(1)));
 
 	// Keep covered-deck mini transport bars synced while a sidebar is open.
 	if (sidebarOpen[0] && sidebar1 != nullptr)
@@ -1610,6 +1651,15 @@ void MainComponent::handleGlobalShortcut(Control::ShortcutId id)
 		default:
 			break;
 	}
+}
+
+void MainComponent::applySharedZoom(double windowSeconds)
+{
+	const double clamped = juce::jlimit(ZoomedWaveform::kMinWindowSeconds,
+	                                    ZoomedWaveform::kMaxWindowSeconds,
+	                                    windowSeconds);
+	zoomedDisplay1.setWindowSeconds(clamped);
+	zoomedDisplay2.setWindowSeconds(clamped);
 }
 
 //==============================================================================

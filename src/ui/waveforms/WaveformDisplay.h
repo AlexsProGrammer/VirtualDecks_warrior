@@ -1,295 +1,132 @@
-
 #pragma once
 
 #include <JuceHeader.h>
+#include <array>
+#include <functional>
+#include <vector>
 #include "../../core/data/Track.h"
 #include "../../core/analysis/WaveformBandAnalyzer.h"
 #include "../../core/control/DeckState.h"
+
 //==============================================================================
 
 /**
- * Definition of a WaveformDisplay Component
+ * Shared overview waveform component (Plan 12, H42 / M24).
  *
- * A component to display the loaded audio file's waveform.
- * Playback functionality is included to set the current player position.
- * Communicates with DJAudioPlayer controls via the DeckGUI interface
- *
+ * Renders the shared multi-resolution WaveformData without juce::AudioThumbnail:
+ *   - Caches the static waveform image, rebuilding only on data/size change.
+ *   - Shows a placeholder and fills left-to-right while analyzing.
+ *   - Shades the already-played portion of the track.
+ *   - Displays the hover timestamp at the mouse cursor.
+ *   - Draws value-based cue markers with consistent colours and numbers.
+ *   - Emits direct mouse interaction callbacks (no timer polling needed).
  */
-class WaveformDisplay : public juce::Slider,
-	public juce::ChangeListener
+class WaveformDisplay : public juce::Slider
 {
 public:
+	/// Consistent cue colour palette used across overview, zoomed view, and buttons.
+	static juce::Colour cueColourForIndex(int index, float storedHue) noexcept
+	{
+		if (storedHue > 0.001f)
+			return juce::Colour::fromHSL(storedHue, 0.90f, 0.56f, 1.0f);
+		static constexpr float kDefaultHues[6] = { 0.00f, 0.08f, 0.16f, 0.36f, 0.56f, 0.78f };
+		const float h = kDefaultHues[juce::jlimit(0, 5, index)];
+		return juce::Colour::fromHSL(h, 0.90f, 0.56f, 1.0f);
+	}
 
-	//==============================================================================
-
-	/**
-	   * Class Constructor for WaveformDisplay, initializes member variables and configure component details.
-	   *
-	   * @param juce::AudioFormatManager reference that manages audio formats
-	   * @param AudioThumbnailCache reference that manages a cache of juce::AudioThumbnail objects
-	   * @param juce::Colour that defines the theme colour of the component
-   */
-	WaveformDisplay(juce::AudioFormatManager& formatManagerToUse, juce::AudioThumbnailCache& cacheToUse, juce::Colour _colour);
-
-	/**
-	  * Class destructor for WaveformDisplay
-	*/
+	explicit WaveformDisplay(juce::Colour _colour);
 	~WaveformDisplay() override;
 
 	//==============================================================================
 
-	 /**
-		* @return Position of the playhead
-	*/
-	double getPosition();
-
-	/**
-		* @return If component is dragged
-	*/
-	bool isSliderDragged();
-
-	/**
-		* @return If audio file is loaded into component
-	*/
-	bool isFileLoaded();
+	double getPosition() const noexcept { return position; }
+	double getTotalLengthSeconds() const noexcept { return totalLengthSecs; }
+	bool   isSliderDragged() const noexcept { return sliderIsDragged; }
+	bool   isFileLoaded() const noexcept { return isLoaded; }
 
 	//==============================================================================
 
-	/**
-		 * Loads component with track
-		 *
-		 * @param track object
-	 */
-	void loadTrack(track track);
-
-	//==============================================================================
-
-	/**
-		* Set the relative position of the playhead
-		*
-		* @param double between 0 and 1
-	*/
-	void setPositionRelative(double pos);
-
-	/**
-		* Set the cue point values to render (value-based, no raw pointers).
-		*/
+	virtual void loadTrack(const track& track);
+	void setTotalLengthSeconds(double lengthSecs);
+	virtual void setPositionRelative(double pos);
 	void setCuePoints(const std::array<Control::CuePoint, 6>& cues);
-
-	/**
-	 * Set the beat grid parameters for visualization.
-	 *
-	 * @param bpm Beats per minute (0 to disable grid lines)
-	 * @param offsetSecs Grid offset in seconds
-	 * @param speed Current playback speed ratio
-	 */
 	void setBeatGrid(double bpm, double offsetSecs, double speed);
-
-	/**
-	 * Set the loop region for visualization.
-	 *
-	 * @param inRelative Loop-in position (0 to 1), or -1 if not set
-	 * @param outRelative Loop-out position (0 to 1), or -1 if not set
-	 * @param active True if the loop is currently active
-	 */
 	void setLoopRegion(double inRelative, double outRelative, bool active);
-
-	/**
-	 * Set the movable transport CUE marker position.
-	 *
-	 * @param relativePos Relative position (0 to 1), or -1 if unset
-	 */
 	void setTransportCuePoint(double relativePos);
-
-	/**
-	 * Tell the overview waveform whether its deck is currently playing (Plan 11, H34).
-	 */
 	void setPlayingState(bool playing) noexcept { deckIsPlaying = playing; }
-
-	/**
-	 * Configure whether a single click on the overview waveform jumps while playing.
-	 */
 	void setClickJumpsWhilePlaying(bool jump) noexcept { clickJumpsWhilePlaying = jump; }
 
-	/**
-	 * Install the 3-band waveform colour data computed by WaveformBandAnalyzer.
-	 * When set, paint() renders per-pixel-column RGB tinting (low=R, mid=G,
-	 * high=B). Pass nullptr (or default-construct) to revert to theme colour.
-	 * Virtual so subclasses can invalidate their own caches when data changes.
-	 *
-	 * @param data Shared pointer to immutable BandData; ownership shared.
-	 */
-	virtual void setBandData(BandDataPtr data);
+	/// Install shared multi-resolution waveform data (may be partial while analyzing).
+	virtual void setWaveformData(WaveformDataPtr data);
 
-	//============================================================================== 
-
-private:
-
-	//============================================================================== 
-
-	/**
-	   * Paints the WaveformDisplay Component.
-	   *
-	   * @param juce::Graphics object for the component to draw itself on
-   */
-	void paint(juce::Graphics&) override;
-
-	/**
-		* Set bounds of member components
-	*/
-	void resized() override;
-
-	//============================================================================== 
-
-	/**
-		* Called when change is detected in audioThumb member
-		*
-		* @param juce::ChangeBroadcaster pointer
-	*/
-	void changeListenerCallback(juce::ChangeBroadcaster* source) override;
-
-	//============================================================================== 
-
-	/**
-		* Called when mouse is moving in component
-		*
-		* @param juce::MouseEvent reference triggered by user
-	*/
-	void mouseMove(const juce::MouseEvent& e);
-
-	/**
-		* Called when mouse has exited component
-		*
-		* @param juce::MouseEvent reference triggered by user
-	*/
-	void mouseExit(const juce::MouseEvent& e);
-
-	/**
-		* Called when mouse is clicked on component
-		*
-		* @param juce::MouseEvent reference triggered by user
-	*/
-	void mouseDown(const juce::MouseEvent& e);
-
-	/**
-		* Called when mouse is dragging on component
-		*
-		* @param juce::MouseEvent reference triggered by user
-	*/
-	void mouseDrag(const juce::MouseEvent& e);
-
-	/**
-		* Called when mouse click on component has been lifted
-		*
-		* @param juce::MouseEvent reference triggered by user
-	*/
-	void mouseUp(const juce::MouseEvent& e);
-
-	//============================================================================== 
-
-	/**
-		* Loads component with audio URL of file
-		*
-		* @param juce::URL object
-	*/
-	void loadURL(juce::URL audioURL);
-
-	//============================================================================== 
-
-
-	/// Tracks if mouse has entered component
-	bool mouseEntered = false;
-
-	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WaveformDisplay);
+	// Direct mouse interaction callbacks (Plan 12, H36)
+	std::function<void()>             onDragStart;
+	std::function<void(double relPos)> onSeekRelative;
+	std::function<void()>             onDragEnd;
 
 protected:
+	void paint(juce::Graphics&) override;
+	void resized() override;
+	void mouseMove(const juce::MouseEvent& e) override;
+	void mouseExit(const juce::MouseEvent& e) override;
+	void mouseDown(const juce::MouseEvent& e) override;
+	void mouseDrag(const juce::MouseEvent& e) override;
+	void mouseUp(const juce::MouseEvent& e) override;
 
-	/// Cached rendered waveform image. Rebuilt only when thumbnail data changes or component resizes.
+	/// Draw a single vertical pixel column for a BandFrame centered at cy.
+	static void drawBandColumn(juce::Graphics& g,
+	                           int x,
+	                           float cy,
+	                           float maxHalfH,
+	                           const BandFrame& f) noexcept;
+
+	/// Helper to format seconds as M:SS or M:SS.d for hover tooltip.
+	static juce::String formatTime(double secs);
+
+	/// Cached rendered overview waveform image.
 	juce::Image waveformCache;
 
 	/// Flag: waveformCache needs to be redrawn on next paint.
 	bool waveformCacheDirty = true;
 
-	/// Default (file) BPM stored when a track is loaded.
 	double trackDefaultBpm = 0.0;
-
-	/// Song name of the loaded audio file
+	double totalLengthSecs = 0.0;
 	juce::String songNameLoaded;
 
-	/// AudioThumbnail to draw waveform
-	juce::AudioThumbnail audioThumb;
+	double position = 0.0;
+	double prevY    = 0.0;
+	double prevX    = 0.0;
 
-	/// Position of the audio song
-	double position = 0;
+	/// Numbered value-based hot cues (index 0..5 + value copy, no pointers).
+	struct IndexedCue {
+		int index = 0;
+		Control::CuePoint cue;
+	};
+	std::vector<IndexedCue> cueTargets;
 
-	/// Previous mouse Y value
-	double prevY = 0;
-
-	/// Previous mouse X value
-	double prevX = 0;
-
-	/// Data structure to store cue points
-	/// Value-based hot cue points to render (no pointers into DeckGUI).
-	std::vector<Control::CuePoint> cueTargets;
-
-	/// juce::Colour to color the waveform
 	juce::Colour theme;
 
-	/// Flags if the slider is dragged
 	bool sliderIsDragged = false;
+	bool isLoaded        = false;
+	bool mouseEntered    = false;
 
-	/// Flags if the file is loaded
-	bool isLoaded = false;
-
-	/// Beat grid BPM for visualization
-	double beatGridBpm = 0.0;
-
-	/// Beat grid offset in seconds
+	double beatGridBpm        = 0.0;
 	double beatGridOffsetSecs = 0.0;
+	double speedRatio         = 1.0;
 
-	/// Current playback speed ratio
-	double speedRatio = 1.0;
-
-	/// Loop-in relative position (-1 if not set)
-	double loopInRel = -1.0;
-
-	/// Loop-out relative position (-1 if not set)
-	double loopOutRel = -1.0;
-
-	/// Whether loop is currently active
-	bool loopIsActive = false;
-
-	/// Movable transport CUE point relative position (-1 if unset)
+	double loopInRel       = -1.0;
+	double loopOutRel      = -1.0;
+	bool   loopIsActive    = false;
 	double transportCueRel = -1.0;
 
-	/// Plan 11 (H34): protect playing deck against accidental single-click seeks.
-	bool deckIsPlaying = false;
+	// Plan 11 (H34): protect playing deck against accidental single-click seeks.
+	bool deckIsPlaying          = false;
 	bool clickJumpsWhilePlaying = false;
-	bool awaitingDragSeek = false;
-	int  mouseDownX = 0;
+	bool awaitingDragSeek       = false;
+	int  mouseDownX             = 0;
 
-	/// Optional 3-band colour data for the waveform (nullptr → fall back to theme colour).
-	BandDataPtr bandData;
-
-	/// Pre-built filled paths (one per band) in normalised coords:
-	///   x ∈ [0, numFrames], y ∈ [-1, +1]. Built once in setBandData() and
-	///   reused via AffineTransform on every paint - keeps draw cost O(3 fillPaths).
-	juce::Path bandPathLow, bandPathMid, bandPathHigh;
-
-	/**
-	 * Draw the cached band paths onto `bounds`, mapping the time window
-	 * [t0Sec, t1Sec] of the loaded track to that rectangle. Called by both
-	 * WaveformDisplay (full track) and ZoomedWaveform (sub-window).
-	 */
-	void drawBandWaveform(juce::Graphics& g,
-	                      juce::Rectangle<int> bounds,
-	                      double t0Sec,
-	                      double t1Sec) const;
+	WaveformDataPtr waveformData;
 
 private:
-	/**
-	 * Rebuild bandPathLow/Mid/High from the current bandData. No-op when
-	 * bandData is empty. Called from setBandData() only.
-	 */
-	void rebuildBandPaths();
+	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WaveformDisplay)
 };

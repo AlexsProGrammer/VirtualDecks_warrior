@@ -4,6 +4,7 @@
 #include "core/analysis/BpmDetector.h"
 #include "core/analysis/BeatMath.h"
 #include "core/analysis/BeatSyncManager.h"
+#include "core/analysis/WaveformBandAnalyzer.h"
 #include "core/control/ActionDispatcher.h"
 #include "core/control/KeyboardController.h"
 #include "core/control/DeckController.h"
@@ -1167,6 +1168,64 @@ public:
 			expect(matchesTempo(135.0, 128.0));
 			expect(matchesTempo(64.0,  128.0));
 			expect(! matchesTempo(110.0, 128.0));
+		}
+
+		beginTest("Plan 12 (H35/H36/H42): WaveformData coordinate round-trip, beat spacing, drag delta, and v2 bands cache");
+		{
+			constexpr double widthPx = 1200.0;
+			constexpr double centerT = 42.5;
+			const double zooms[]  = { 2.0, 4.0, 8.0, 16.0, 32.0 };
+			const double tempos[] = { 0.92, 1.0, 1.05, 1.12 };
+
+			// Round-trip time <-> pixel at all zoom levels and tempos.
+			for (double z : zooms)
+			{
+				for (double spd : tempos)
+				{
+					const double tIn = centerT + 0.37;
+					const double px  = WaveformData::timeToPixel(tIn, centerT, z, spd, widthPx);
+					const double tOut = WaveformData::pixelToTime(px, centerT, z, spd, widthPx);
+					expectWithinAbsoluteError(tOut, tIn, 1e-9);
+				}
+			}
+
+			// Beat spacing at the same BPM is independent of track length.
+			const double beatSecs = 60.0 / 128.0;
+			const double spacingShort = WaveformData::timeToPixel(10.0 + beatSecs, 10.0, 8.0, 1.0, widthPx)
+			                          - WaveformData::timeToPixel(10.0,            10.0, 8.0, 1.0, widthPx);
+			const double spacingLong  = WaveformData::timeToPixel(240.0 + beatSecs, 240.0, 8.0, 1.0, widthPx)
+			                          - WaveformData::timeToPixel(240.0,            240.0, 8.0, 1.0, widthPx);
+			expectWithinAbsoluteError(spacingShort, spacingLong, 1e-9);
+
+			// Dragging 100 px right then 100 px left returns to the exact start position.
+			const double d1 = WaveformData::dragDeltaSeconds(100.0, 8.0, 1.0, widthPx);
+			const double d2 = WaveformData::dragDeltaSeconds(-100.0, 8.0, 1.0, widthPx);
+			expectWithinAbsoluteError(d1 + d2, 0.0, 1e-12);
+			expect(d1 < 0.0); // pulling waveform right moves playhead earlier
+
+			// Level selection picks finer level when zoomed in and coarser when zoomed out.
+			WaveformData wf;
+			wf.durationSeconds = 10.0;
+			for (int i = 0; i < 3; ++i)
+			{
+				wf.levels[(size_t) i].framesPerSecond = WaveformData::kLevelRates[(size_t) i];
+				wf.levels[(size_t) i].frames.resize(4, { 100, 80, 60, 120 });
+			}
+			expectWithinAbsoluteError(wf.selectLevel(150.0).framesPerSecond, 150.0, 1e-6);
+			expectWithinAbsoluteError(wf.selectLevel(40.0).framesPerSecond,   40.0, 1e-6);
+			expectWithinAbsoluteError(wf.selectLevel(5.0).framesPerSecond,     5.0, 1e-6);
+
+			// .bands v2 save/load round-trip.
+			const juce::String testHash = "a2-0123456789abcdef";
+			TrackDataCache::saveBands(testHash, wf);
+			auto loaded = TrackDataCache::loadBands(testHash);
+			expect(loaded != nullptr);
+			if (loaded != nullptr)
+			{
+				expectWithinAbsoluteError(loaded->durationSeconds, 10.0, 1e-6);
+				expectEquals((int) loaded->levels[0].frames.size(), 4);
+				expectEquals((int) loaded->levels[0].frames[0].low, 100);
+			}
 		}
 	}
 };
