@@ -1,25 +1,21 @@
-
 #include "DJAudioPlayer.h"
 #include <chrono>
+#include <cmath>
 
-//============================================================================== 
+//==============================================================================
 
-/**
- * Implementation of a constructor for DJAudioPlayer
- *
- * Initializes juce::AudioFormatManager pointer data member
- *
- */
 DJAudioPlayer::DJAudioPlayer(juce::AudioFormatManager& _formatManager)
 	: formatManager(_formatManager)
 {
 	fxChain.buildSlots();
-};
+	eqLow1.setType(juce::dsp::LinkwitzRileyFilterType::lowpass);
+	eqHigh1.setType(juce::dsp::LinkwitzRileyFilterType::highpass);
+	eqAllPass2.setType(juce::dsp::LinkwitzRileyFilterType::allpass);
+	eqLow2.setType(juce::dsp::LinkwitzRileyFilterType::lowpass);
+	eqHigh2.setType(juce::dsp::LinkwitzRileyFilterType::highpass);
+	resetDspForSampleRate(44100.0);
+}
 
-/**
- * Implementation of a destructor for DJAudioPlayer
- *
- */
 DJAudioPlayer::~DJAudioPlayer()
 {
 	const int64_t worst = worstCaseCallbackMicros.load(std::memory_order_relaxed);
@@ -29,41 +25,222 @@ DJAudioPlayer::~DJAudioPlayer()
 
 //==============================================================================
 
-/**
- * Implementation of prepareToPlay method for DJAudioPlayer
- *
- * Calls prepareToPlay methods on all AudioSource data members and saves the sample rate
- *
- */
-void DJAudioPlayer::prepareToPlay(int samplesPerBlockExpected, double sampleRate) {
-	transportSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	resampleSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	audioLPFilter.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	audioHPFilter.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	audioLBFilter.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	audioMBFilter.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	audioHBFilter.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	fxChain.prepareToPlay(samplesPerBlockExpected, sampleRate);
-	thisSampleRate = sampleRate;
-};
+void DJAudioPlayer::resetDspForSampleRate(double sampleRate) noexcept
+{
+	thisSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
 
-/**
- * Implementation of getNextAudioBlock method for DJAudioPlayer
- *
- * Calls getNextAudioBlock methods on the main AudioSource data member and updates the root mean square value
- *
- */
-void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) {
+	juce::dsp::ProcessSpec spec;
+	spec.sampleRate       = thisSampleRate;
+	spec.maximumBlockSize = 512;
+	spec.numChannels      = 2;
+
+	eqLow1.prepare(spec);
+	eqHigh1.prepare(spec);
+	eqAllPass2.prepare(spec);
+	eqLow2.prepare(spec);
+	eqHigh2.prepare(spec);
+
+	eqLow1.setCutoffFrequency(kEqLowCrossHz);
+	eqHigh1.setCutoffFrequency(kEqLowCrossHz);
+	eqAllPass2.setCutoffFrequency(kEqHighCrossHz);
+	eqLow2.setCutoffFrequency(kEqHighCrossHz);
+	eqHigh2.setCutoffFrequency(kEqHighCrossHz);
+
+	eqLow1.reset();
+	eqHigh1.reset();
+	eqAllPass2.reset();
+	eqLow2.reset();
+	eqHigh2.reset();
+
+	for (auto& f : hpFilter) f.reset();
+	for (auto& f : lpFilter) f.reset();
+
+	// Configure smoothers (~20 ms for controls, ~5 ms for cue mute).
+	playerGainSmoother.reset(thisSampleRate, 0.020);
+	crossfadeGainSmoother.reset(thisSampleRate, 0.020);
+	trimGainSmoother.reset(thisSampleRate, 0.020);
+	eqLowSmoother.reset(thisSampleRate, 0.020);
+	eqMidSmoother.reset(thisSampleRate, 0.020);
+	eqHighSmoother.reset(thisSampleRate, 0.020);
+	filterSmoother.reset(thisSampleRate, 0.020);
+	cueMuteSmoother.reset(thisSampleRate, 0.005);
+
+	playerGainSmoother.setCurrentAndTargetValue((float) playerVolTarget.load(std::memory_order_acquire));
+	crossfadeGainSmoother.setCurrentAndTargetValue((float) crossFadeVolTarget.load(std::memory_order_acquire));
+	trimGainSmoother.setCurrentAndTargetValue(juce::Decibels::decibelsToGain((float) trimDbTarget.load(std::memory_order_acquire)));
+	eqLowSmoother.setCurrentAndTargetValue(eqKnobToGain(eqLowTarget.load(std::memory_order_acquire)));
+	eqMidSmoother.setCurrentAndTargetValue(eqKnobToGain(eqMidTarget.load(std::memory_order_acquire)));
+	eqHighSmoother.setCurrentAndTargetValue(eqKnobToGain(eqHighTarget.load(std::memory_order_acquire)));
+
+	const float currentFilter = (float) filterTarget.load(std::memory_order_acquire);
+	filterSmoother.setCurrentAndTargetValue(currentFilter);
+	updateFilterCoefficients(currentFilter);
+
+	cueMuteSmoother.setCurrentAndTargetValue(cueMuted.load(std::memory_order_acquire) ? 0.0f : 1.0f);
+}
+
+void DJAudioPlayer::updateFilterCoefficients(float filterPos) noexcept
+{
+	if (filterPos > 1.0f)
+	{
+		const double hpCutoff = 20.0 * std::pow(1000.0, (double) filterPos / 20000.0);
+		if (filterMode != 1)
+		{
+			for (auto& f : hpFilter) f.reset();
+			filterMode = 1;
+		}
+		for (auto& f : hpFilter) f.setHighPass(thisSampleRate, hpCutoff);
+	}
+	else if (filterPos < -1.0f)
+	{
+		const double lpCutoff = 20000.0 / std::pow(1000.0, (double) (-filterPos) / 20000.0);
+		if (filterMode != -1)
+		{
+			for (auto& f : lpFilter) f.reset();
+			filterMode = -1;
+		}
+		for (auto& f : lpFilter) f.setLowPass(thisSampleRate, lpCutoff);
+	}
+	else
+	{
+		filterMode = 0;
+	}
+}
+
+void DJAudioPlayer::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
+{
+	trackSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	resampleSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	transportSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	streamResampleSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	fxChain.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	resetDspForSampleRate(sampleRate);
+}
+
+void DJAudioPlayer::processTrimEqAndFilter(juce::AudioBuffer<float>& buffer,
+                                           int startSample,
+                                           int numSamples) noexcept
+{
+	const int numCh = juce::jmin(2, buffer.getNumChannels());
+	if (numCh <= 0 || numSamples <= 0)
+		return;
+
+	int done = 0;
+	while (done < numSamples)
+	{
+		const int blockLen = juce::jmin(kControlBlock, numSamples - done);
+
+		// Advance EQ & filter smoothers once per 32-sample sub-block.
+		float filterPos = filterSmoother.getCurrentValue();
+		filterSmoother.skip(blockLen);
+		updateFilterCoefficients(filterPos);
+
+		const float lowGainStart  = eqLowSmoother.getCurrentValue();
+		const float midGainStart  = eqMidSmoother.getCurrentValue();
+		const float highGainStart = eqHighSmoother.getCurrentValue();
+		const float trimStart     = trimGainSmoother.getCurrentValue();
+
+		const float lowGainEnd  = eqLowSmoother.skip(blockLen);
+		const float midGainEnd  = eqMidSmoother.skip(blockLen);
+		const float highGainEnd = eqHighSmoother.skip(blockLen);
+		const float trimEnd     = trimGainSmoother.skip(blockLen);
+
+		const float invLen = 1.0f / (float) blockLen;
+		const float lowStep  = (lowGainEnd  - lowGainStart)  * invLen;
+		const float midStep  = (midGainEnd  - midGainStart)  * invLen;
+		const float highStep = (highGainEnd - highGainStart) * invLen;
+		const float trimStep = (trimEnd     - trimStart)     * invLen;
+
+		for (int i = 0; i < blockLen; ++i)
+		{
+			const float lowG  = lowGainStart  + lowStep  * (float) i;
+			const float midG  = midGainStart  + midStep  * (float) i;
+			const float highG = highGainStart + highStep * (float) i;
+			const float trimG = trimStart     + trimStep * (float) i;
+			const int   idx   = startSample + done + i;
+
+			for (int ch = 0; ch < numCh; ++ch)
+			{
+				float* data = buffer.getWritePointer(ch);
+				float x = data[idx] * trimG;
+
+				// 4th-order Linkwitz-Riley 3-band EQ with all-pass alignment on low band.
+				const float lowRaw     = eqLow1.processSample(ch, x);
+				const float midHigh    = eqHigh1.processSample(ch, x);
+				const float lowAligned = eqAllPass2.processSample(ch, lowRaw);
+				const float midBand    = eqLow2.processSample(ch, midHigh);
+				const float highBand   = eqHigh2.processSample(ch, midHigh);
+
+				float y = lowG * lowAligned + midG * midBand + highG * highBand;
+
+				// HP/LP filter.
+				if (filterMode == 1)
+					y = hpFilter[(size_t) ch].processSample(y);
+				else if (filterMode == -1)
+					y = lpFilter[(size_t) ch].processSample(y);
+
+				data[idx] = y;
+			}
+		}
+
+		done += blockLen;
+	}
+}
+
+void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
+{
 	const auto t0 = std::chrono::steady_clock::now();
 
-	// 1) Drain UI → audio commands first. Allocation- and lock-free.
+	// 1) Drain discrete UI -> audio commands (Start, Stop, Seek, Loop, FX).
 	drainCommands();
 
-	// 2) Pull audio through the filter chain + FX chain, splitting around loop-out.
-	renderWithLoop(bufferToFill);
-	// 2b) Headphone cue tap: copy processed output into the ring buffer so
-	//     a separate device callback can read it without blocking this thread.
-	if (cueTapEnabled.load(std::memory_order_acquire))
+	// 2) Update continuous control targets from atomics (latest value wins).
+	const double targetSpeed = speedTarget.load(std::memory_order_acquire);
+	if (std::abs(targetSpeed - appliedSpeedRatio) > 1e-6 && targetSpeed >= 0.0 && targetSpeed <= 100.0)
+	{
+		resampleSource.setResamplingRatio(targetSpeed);
+		streamResampleSource.setResamplingRatio(targetSpeed);
+		appliedSpeedRatio = targetSpeed;
+		currentSpeedRatio.store(targetSpeed, std::memory_order_release);
+	}
+
+	trimGainSmoother.setTargetValue(juce::Decibels::decibelsToGain((float) trimDbTarget.load(std::memory_order_acquire)));
+	eqLowSmoother.setTargetValue(eqKnobToGain(eqLowTarget.load(std::memory_order_acquire)));
+	eqMidSmoother.setTargetValue(eqKnobToGain(eqMidTarget.load(std::memory_order_acquire)));
+	eqHighSmoother.setTargetValue(eqKnobToGain(eqHighTarget.load(std::memory_order_acquire)));
+	filterSmoother.setTargetValue((float) filterTarget.load(std::memory_order_acquire));
+	playerGainSmoother.setTargetValue((float) playerVolTarget.load(std::memory_order_acquire));
+	crossfadeGainSmoother.setTargetValue((float) crossFadeVolTarget.load(std::memory_order_acquire));
+	cueMuteSmoother.setTargetValue(cueMuted.load(std::memory_order_acquire) ? 0.0f : 1.0f);
+
+	// 3) Pull audio from TrackSource (in-memory, exact loop) or streaming fallback.
+	if (usingStreaming.load(std::memory_order_acquire))
+		streamResampleSource.getNextAudioBlock(bufferToFill);
+	else
+		resampleSource.getNextAudioBlock(bufferToFill);
+
+	// 4) Trim -> 4th-order Linkwitz-Riley EQ -> HP/LP filter.
+	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)
+		processTrimEqAndFilter(*bufferToFill.buffer, bufferToFill.startSample, bufferToFill.numSamples);
+
+	// 5) Per-deck FX chain (fader comes AFTER effects so tails fade cleanly).
+	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)
+		fxChain.processInPlace(bufferToFill);
+
+	// 6) Per-deck clip detection (pre-fader, catches EQ/trim/FX clipping).
+	constexpr float kClipThreshold = 0.96605088f; // -0.3 dBFS
+	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)
+	{
+		float peak = 0.0f;
+		const int numCh = bufferToFill.buffer->getNumChannels();
+		for (int ch = 0; ch < numCh; ++ch)
+			peak = juce::jmax(peak, bufferToFill.buffer->getMagnitude(ch, bufferToFill.startSample, bufferToFill.numSamples));
+		if (peak >= kClipThreshold)
+			clipping.store(true, std::memory_order_release);
+	}
+
+	// 7) Headphone cue tap (PRE-fader, post-EQ/filter/FX).
+	if (cueTapEnabled.load(std::memory_order_acquire) && bufferToFill.buffer != nullptr)
 	{
 		const int numSamples = bufferToFill.numSamples;
 		int start1, size1, start2, size2;
@@ -80,105 +257,61 @@ void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 		cueFifo.finishedWrite(toCopy);
 	}
 
-	// 3) Update RMS for UI meters BEFORE master mute (so visualization shows correct
-	//    levels even when headphone CUE monitoring is active and master output is muted).
-	const int numChannels = bufferToFill.buffer->getNumChannels();
+	// 8) RMS meter (pre-mute so deck meter remains visible during CUE monitoring).
+	const int numChannels = bufferToFill.buffer != nullptr ? bufferToFill.buffer->getNumChannels() : 0;
 	float rmsLevelLeft  = -100.0f;
 	float rmsLevelRight = -100.0f;
 
-	if (numChannels > 0)
+	if (numChannels > 0 && bufferToFill.numSamples > 0)
 	{
 		rmsLevelLeft = juce::Decibels::gainToDecibels(
 			bufferToFill.buffer->getRMSLevel(0, bufferToFill.startSample, bufferToFill.numSamples));
-		
 		if (numChannels > 1)
 			rmsLevelRight = juce::Decibels::gainToDecibels(
 				bufferToFill.buffer->getRMSLevel(1, bufferToFill.startSample, bufferToFill.numSamples));
 		else
 			rmsLevelRight = rmsLevelLeft;
 	}
-
 	level.store((rmsLevelLeft + rmsLevelRight) / 2.0f, std::memory_order_release);
 
-	// 2c) If master output mute is active, silence the buffer (CUE monitoring).
-	if (cueMuted.load(std::memory_order_acquire))
+	// 9) Fader x Crossfader x Cue mute ramp (smoothed per sample, click-free).
+	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)
 	{
-		bufferToFill.buffer->clear(bufferToFill.startSample, bufferToFill.numSamples);
+		const int numSamples = bufferToFill.numSamples;
+		const int start      = bufferToFill.startSample;
+		for (int i = 0; i < numSamples; ++i)
+		{
+			const float g = playerGainSmoother.getNextValue()
+			              * crossfadeGainSmoother.getNextValue()
+			              * cueMuteSmoother.getNextValue();
+			for (int ch = 0; ch < numChannels; ++ch)
+				bufferToFill.buffer->getWritePointer(ch, start)[i] *= g;
+		}
 	}
 
-	// 5) Track worst-case callback duration for profiling (printed on shutdown).
+	// 10) Track worst-case callback duration.
 	const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - t0).count();
 	int64_t prev = worstCaseCallbackMicros.load(std::memory_order_relaxed);
 	while (elapsed > prev &&
 	       !worstCaseCallbackMicros.compare_exchange_weak(prev, elapsed,
-	                                                       std::memory_order_relaxed))
+	                                                      std::memory_order_relaxed))
 	{}
-};
-
-void DJAudioPlayer::renderWithLoop(const juce::AudioSourceChannelInfo& info) noexcept
-{
-	constexpr double kMinLoopSecs = 0.005;
-	int done = 0;
-
-	while (done < info.numSamples)
-	{
-		int  n    = info.numSamples - done;
-		bool wrap = false;
-
-		const double in  = loopInSecs.load(std::memory_order_acquire);
-		const double out = loopOutSecs.load(std::memory_order_acquire);
-
-		if (loopActive.load(std::memory_order_acquire)
-		    && transportSource.isPlaying()
-		    && in >= 0.0 && out - in >= kMinLoopSecs)
-		{
-			const double secsPerSample = currentSpeedRatio.load(std::memory_order_acquire) / thisSampleRate;
-			const double remaining     = out - transportSource.getCurrentPosition();
-
-			// Only wrap when the playhead reaches loop-out from inside the loop.
-			// A jump to a point behind the loop keeps playing from there.
-			if (secsPerSample > 0.0 && remaining > -secsPerSample)
-			{
-				const double samplesToOut = std::ceil(juce::jmax(0.0, remaining) / secsPerSample);
-				if (samplesToOut <= (double) n)
-				{
-					n    = (int) samplesToOut;
-					wrap = true;
-				}
-			}
-		}
-
-		if (n > 0)
-			fxChain.getNextAudioBlock({ info.buffer, info.startSample + done, n });
-		done += n;
-
-		if (wrap)
-			transportSource.setPosition(in);
-	}
 }
 
 //==============================================================================
 
-/**
- * Drain queued AudioCommand entries on the audio thread. Called once per
- * getNextAudioBlock prior to any audio processing.
- */
-void DJAudioPlayer::drainCommands() noexcept {
+void DJAudioPlayer::drainCommands() noexcept
+{
+	trackSource.swapPendingBuffer();
 	commandFifo.drain([this](const AudioCommand& cmd) noexcept {
 		applyCommand(cmd);
 	});
 }
 
-//==============================================================================
-
-/**
- * Enables or disables the headphone cue tap. When disabling, the ring buffer
- * is flushed so stale audio does not play on the next enable.
- */
 void DJAudioPlayer::enableCueTap(bool enable) noexcept
 {
-	if (!enable)
+	if (! enable)
 	{
 		cueTapEnabled.store(false, std::memory_order_release);
 		cueFifo.reset();
@@ -189,20 +322,11 @@ void DJAudioPlayer::enableCueTap(bool enable) noexcept
 	}
 }
 
-/**
- * Mute this deck on the master output. When true, the buffer is zeroed after
- * audio processing so headphones hear the audio (via cue ring buffer) but
- * speakers do not.
- */
 void DJAudioPlayer::setMasterMuted(bool mute) noexcept
 {
 	cueMuted.store(mute, std::memory_order_release);
 }
 
-/**
- * Reads up to numSamples frames from the cue ring buffer. Returns the number
- * of frames actually read. The caller is responsible for zeroing any deficit.
- */
 int DJAudioPlayer::readCueTap(float* const* destChannels, int numChannels, int numSamples) noexcept
 {
 	int start1, size1, start2, size2;
@@ -226,124 +350,132 @@ int DJAudioPlayer::readCueTap(float* const* destChannels, int numChannels, int n
 	return totalRead;
 }
 
-/**
- * Apply a single AudioCommand on the audio thread. No allocation, no
- * UI-thread calls. JUCE-internal SpinLocks (filters / transport) are the
- * only synchronisation taken here.
- */
-void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept {
+void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
+{
+	const bool streamMode = usingStreaming.load(std::memory_order_acquire);
+
 	switch (cmd.tag)
 	{
-		case AudioCommand::Tag::Start:                transportSource.start(); break;
+		case AudioCommand::Tag::Start:
+			if (streamMode) transportSource.start();
+			else            trackSource.start();
+			break;
+		case AudioCommand::Tag::Stop:
+			if (streamMode) transportSource.stop();
+			else            trackSource.stop();
+			break;
 		case AudioCommand::Tag::SetSpeed:
-			if (cmd.doublePayload >= 0 && cmd.doublePayload <= 100.0) {
+			if (cmd.doublePayload >= 0.0 && cmd.doublePayload <= 100.0)
+			{
+				speedTarget.store(cmd.doublePayload, std::memory_order_release);
 				resampleSource.setResamplingRatio(cmd.doublePayload);
+				streamResampleSource.setResamplingRatio(cmd.doublePayload);
+				appliedSpeedRatio = cmd.doublePayload;
 				currentSpeedRatio.store(cmd.doublePayload, std::memory_order_release);
 			}
 			break;
 		case AudioCommand::Tag::SetGainPlayer:
-			playerVol = cmd.doublePayload;
-			transportSource.setGain(playerVol * crossFadeVol);
+			playerVolTarget.store(juce::jlimit(0.0, 1.0, cmd.doublePayload), std::memory_order_release);
 			break;
 		case AudioCommand::Tag::SetGainCrossfade:
-			crossFadeVol = cmd.doublePayload;
-			transportSource.setGain(playerVol * crossFadeVol);
+			crossFadeVolTarget.store(juce::jlimit(0.0, 1.0, cmd.doublePayload), std::memory_order_release);
 			break;
-		case AudioCommand::Tag::SetPosition:           transportSource.setPosition(cmd.doublePayload); break;
+		case AudioCommand::Tag::SetPosition:
+			if (streamMode) transportSource.setPosition(cmd.doublePayload);
+			else            trackSource.setPositionSeconds(cmd.doublePayload);
+			break;
 		case AudioCommand::Tag::SetPositionRelative:
-			if (cmd.doublePayload >= 0 && cmd.doublePayload <= 1.0)
-				transportSource.setPosition(transportSource.getLengthInSeconds() * cmd.doublePayload);
-			break;
-		case AudioCommand::Tag::SetLoopIn: {
-			const double pos = transportSource.getCurrentPosition();
-			loopInSecs.store(pos, std::memory_order_release);
-			const double out = loopOutSecs.load(std::memory_order_acquire);
-			if (out >= 0.0 && pos >= out) {
-				loopOutSecs.store(-1.0, std::memory_order_release);
-				loopActive.store(false, std::memory_order_release);
+			if (cmd.doublePayload >= 0.0 && cmd.doublePayload <= 1.0)
+			{
+				if (streamMode)
+					transportSource.setPosition(transportSource.getLengthInSeconds() * cmd.doublePayload);
+				else
+					trackSource.setPositionRelative(cmd.doublePayload);
 			}
 			break;
-		}
-		case AudioCommand::Tag::SetLoopOut: {
-			const double pos = transportSource.getCurrentPosition();
-			const double in  = loopInSecs.load(std::memory_order_acquire);
-			if (in >= 0.0 && pos > in) {
-				loopOutSecs.store(pos, std::memory_order_release);
-				loopActive.store(true, std::memory_order_release);
+		case AudioCommand::Tag::SetLoopIn:
+			if (streamMode)
+			{
+				const double pos = transportSource.getCurrentPosition();
+				streamLoopInSecs.store(pos, std::memory_order_release);
+				if (streamLoopOutSecs.load(std::memory_order_acquire) >= 0.0 && pos >= streamLoopOutSecs.load(std::memory_order_acquire))
+				{
+					streamLoopOutSecs.store(-1.0, std::memory_order_release);
+					streamLoopActive.store(false, std::memory_order_release);
+				}
+			}
+			else
+			{
+				trackSource.setLoopIn();
 			}
 			break;
-		}
-		case AudioCommand::Tag::ToggleReloop: {
-			const double in  = loopInSecs.load(std::memory_order_acquire);
-			const double out = loopOutSecs.load(std::memory_order_acquire);
-			if (in < 0.0 || out < 0.0) break;
-			const bool nowActive = ! loopActive.load(std::memory_order_acquire);
-			loopActive.store(nowActive, std::memory_order_release);
-			if (nowActive) transportSource.setPosition(in);
+		case AudioCommand::Tag::SetLoopOut:
+			if (streamMode)
+			{
+				const double pos = transportSource.getCurrentPosition();
+				const double in  = streamLoopInSecs.load(std::memory_order_acquire);
+				if (in >= 0.0 && pos > in)
+				{
+					streamLoopOutSecs.store(pos, std::memory_order_release);
+					streamLoopActive.store(true, std::memory_order_release);
+				}
+			}
+			else
+			{
+				trackSource.setLoopOut();
+			}
 			break;
-		}
-		case AudioCommand::Tag::HalveLoop: {
-			const double in  = loopInSecs.load(std::memory_order_acquire);
-			const double out = loopOutSecs.load(std::memory_order_acquire);
-			if (in < 0.0 || out <= in) break;
-			const double newOut = in + (out - in) / 2.0;
-			loopOutSecs.store(newOut, std::memory_order_release);
-			if (loopActive.load(std::memory_order_acquire) && transportSource.getCurrentPosition() >= newOut)
-				transportSource.setPosition(in);
+		case AudioCommand::Tag::ToggleReloop:
+			if (streamMode)
+			{
+				const double in  = streamLoopInSecs.load(std::memory_order_acquire);
+				const double out = streamLoopOutSecs.load(std::memory_order_acquire);
+				if (in >= 0.0 && out > in)
+				{
+					const bool next = ! streamLoopActive.load(std::memory_order_acquire);
+					streamLoopActive.store(next, std::memory_order_release);
+					if (next) transportSource.setPosition(in);
+				}
+			}
+			else
+			{
+				trackSource.toggleReloop();
+			}
 			break;
-		}
-		case AudioCommand::Tag::DoubleLoop: {
-			const double in  = loopInSecs.load(std::memory_order_acquire);
-			const double out = loopOutSecs.load(std::memory_order_acquire);
-			if (in < 0.0 || out <= in) break;
-			double newOut = in + (out - in) * 2.0;
-			const double trackLen = transportSource.getLengthInSeconds();
-			if (newOut > trackLen) newOut = trackLen;
-			loopOutSecs.store(newOut, std::memory_order_release);
+		case AudioCommand::Tag::HalveLoop:
+			if (! streamMode) trackSource.halveLoop();
 			break;
-		}
+		case AudioCommand::Tag::DoubleLoop:
+			if (! streamMode) trackSource.doubleLoop();
+			break;
 		case AudioCommand::Tag::ClearLoop:
-			loopInSecs.store(-1.0,  std::memory_order_release);
-			loopOutSecs.store(-1.0, std::memory_order_release);
-			loopActive.store(false, std::memory_order_release);
-			break;
-		case AudioCommand::Tag::SetFilter: {
-			const double freq = cmd.doublePayload;
-			if (freq > 0) {
-				// Log-mapped HP: at +1 ~20Hz (inaudible), at +20000 ~20kHz (full cut)
-				const double hpCutoff = 20.0 * std::pow(1000.0, freq / 20000.0);
-				audioLPFilter.makeInactive();
-				audioHPFilter.setCoefficients(juce::IIRCoefficients::makeHighPass(thisSampleRate, hpCutoff));
+			if (streamMode)
+			{
+				streamLoopInSecs.store(-1.0, std::memory_order_release);
+				streamLoopOutSecs.store(-1.0, std::memory_order_release);
+				streamLoopActive.store(false, std::memory_order_release);
 			}
-			else if (freq < 0) {
-				// Log-mapped LP: at -1 ~19993Hz (inaudible), at -20000 ~20Hz (full cut)
-				const double lpCutoff = 20000.0 / std::pow(1000.0, (-freq) / 20000.0);
-				audioHPFilter.makeInactive();
-				audioLPFilter.setCoefficients(juce::IIRCoefficients::makeLowPass(thisSampleRate, lpCutoff));
-			}
-			else {
-				audioHPFilter.makeInactive();
-				audioLPFilter.makeInactive();
+			else
+			{
+				trackSource.clearLoop();
 			}
 			break;
-		}
+		case AudioCommand::Tag::SetFilter:
+			filterTarget.store(cmd.doublePayload, std::memory_order_release);
+			break;
 		case AudioCommand::Tag::SetLBFilter:
-			audioLBFilter.setCoefficients(juce::IIRCoefficients::makeLowShelf(thisSampleRate, 500, 1.0 / juce::MathConstants<double>::sqrt2, cmd.doublePayload));
+			eqLowTarget.store(cmd.doublePayload, std::memory_order_release);
 			break;
 		case AudioCommand::Tag::SetMBFilter:
-			audioMBFilter.setCoefficients(juce::IIRCoefficients::makePeakFilter(thisSampleRate, 3250, 1.0 / juce::MathConstants<double>::sqrt2, cmd.doublePayload));
+			eqMidTarget.store(cmd.doublePayload, std::memory_order_release);
 			break;
 		case AudioCommand::Tag::SetHBFilter:
-			audioHBFilter.setCoefficients(juce::IIRCoefficients::makeHighShelf(thisSampleRate, 5000, 1.0 / juce::MathConstants<double>::sqrt2, cmd.doublePayload));
+			eqHighTarget.store(cmd.doublePayload, std::memory_order_release);
 			break;
-		case AudioCommand::Tag::BeatJump: {
-			if (! loaded.load(std::memory_order_acquire)) break;
-			// beatGrid.bpm is UI-thread only; reading here is racy in principle.
-			// BeatJump is reserved for Phase 3 when the grid is shared atomically.
-			// For now this branch is unused (BeatJump never enqueued yet).
+		case AudioCommand::Tag::BeatJump:
 			break;
-		}
-		case AudioCommand::Tag::FxSelect: {
+		case AudioCommand::Tag::FxSelect:
+		{
 			const int packed = cmd.intPayload;
 			const int cat    = packed / 1000;
 			const int idx    = packed - cat * 1000;
@@ -351,11 +483,13 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept {
 				fxChain.setActiveIndex((FxCategory) cat, idx);
 			break;
 		}
-		case AudioCommand::Tag::FxSetEngaged: {
+		case AudioCommand::Tag::FxSetEngaged:
+		{
 			const int packed = cmd.intPayload;
 			const int cat    = packed / 1000;
 			const int flag   = packed - cat * 1000;
-			if (cat >= 0 && cat < (int) FxCategory::Count) {
+			if (cat >= 0 && cat < (int) FxCategory::Count)
+			{
 				if (auto* fx = fxChain.getActiveProcessor((FxCategory) cat))
 					fx->setEngaged(flag != 0);
 			}
@@ -370,92 +504,105 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept {
 	}
 }
 
-/**
- * Implementation of releaseResources method for DJAudioPlayer
- *
- * Calls releaseResources methods on the main AudioSource data member
- *
- */
-void DJAudioPlayer::releaseResources() {
-	transportSource.releaseResources();
+void DJAudioPlayer::releaseResources()
+{
+	trackSource.releaseResources();
 	resampleSource.releaseResources();
-	audioLBFilter.releaseResources();
-	audioMBFilter.releaseResources();
-	audioHBFilter.releaseResources();
-	audioHPFilter.releaseResources();
-	audioLPFilter.releaseResources();
+	transportSource.releaseResources();
+	streamResampleSource.releaseResources();
 	fxChain.releaseResources();
-};
-
-//============================================================================== 
-
-/**
- * Implementation of start method for DJAudioPlayer
- *
- *  Calls the start method on the AudioTransportSource data member
- *
- */
-void DJAudioPlayer::start() {
-	AudioCommand cmd; cmd.tag = AudioCommand::Tag::Start;
-	commandFifo.push(cmd);
-};
-
-/**
- * Implementation of stop method for DJAudioPlayer
- *
- * Called from the message thread. Calls stop() directly on the transport
- * source - AudioTransportSource::stop() is designed for the message thread
- * and must NOT be dispatched through the FIFO, because it blocks until the
- * audio thread acknowledges the stop, which would deadlock if the audio
- * thread were the one calling stop().
- *
- */
-void DJAudioPlayer::stop() {
-	transportSource.stop();
-};
-
-/**
- * Implementation of isPlaying method for DJAudioPlayer
- *
- * Returns if the AudioTransportSource data member is playing
- *
- */
-bool DJAudioPlayer::isPlaying() {
-	return transportSource.isPlaying();
 }
 
-/**
- * Implementation of isLoaded method for DJAudioPlayer
- *
- * Returns the loaded data member
- *
- */
-bool DJAudioPlayer::isLoaded() {
+//==============================================================================
+
+bool DJAudioPlayer::postCommand(const AudioCommand& cmd) noexcept
+{
+	const bool ok = commandFifo.push(cmd);
+	if (! ok)
+		DBG("[DJAudioPlayer] command queue full; dropped command tag " << (int) cmd.tag);
+	return ok;
+}
+
+void DJAudioPlayer::start()
+{
+	desiredPlaying.store(true, std::memory_order_release);
+	AudioCommand cmd; cmd.tag = AudioCommand::Tag::Start;
+	postCommand(cmd);
+}
+
+void DJAudioPlayer::stop()
+{
+	desiredPlaying.store(false, std::memory_order_release);
+	AudioCommand cmd; cmd.tag = AudioCommand::Tag::Stop;
+	postCommand(cmd);
+}
+
+bool DJAudioPlayer::isPlaying()
+{
+	if (! desiredPlaying.load(std::memory_order_acquire))
+		return false;
+	return usingStreaming.load(std::memory_order_acquire)
+		? transportSource.isPlaying()
+		: trackSource.isPlaying();
+}
+
+bool DJAudioPlayer::isLoaded()
+{
 	return loaded.load(std::memory_order_acquire);
 }
 
-/**
- * Implementation of returnURL method for DJAudioPlayer
- *
- * Returns the currentAudioURL data member
- *
- */
-juce::URL DJAudioPlayer::returnURL() {
+juce::URL DJAudioPlayer::returnURL()
+{
 	return currentAudioURL;
 }
 
-/**
- * Implementation of loadURL method for DJAudioPlayer
- *
- * Creates a reader for the juce::URL and parses it into a juce::AudioFormatReaderSource
- * The AudioTransportSource data member sets it source using the juce::AudioFormatReaderSource
- *
- */
-void DJAudioPlayer::loadURL(juce::URL audioURL) {
+void DJAudioPlayer::resetCommonTrackState(const juce::URL& audioURL)
+{
+	loadedFileName  = audioURL.getFileName();
+	currentAudioURL = audioURL;
+	detectedBpm     = 0.0;
+	beatGrid        = BeatGrid();
+	desiredPlaying.store(false, std::memory_order_release);
+	streamLoopInSecs.store(-1.0, std::memory_order_release);
+	streamLoopOutSecs.store(-1.0, std::memory_order_release);
+	streamLoopActive.store(false, std::memory_order_release);
+	clipping.store(false, std::memory_order_release);
+	loaded.store(true, std::memory_order_release);
+	loadingState.store(LoadingState::Loaded, std::memory_order_release);
+}
+
+void DJAudioPlayer::installTrackBuffer(TrackBufferPtr buffer, juce::URL audioURL)
+{
+	// Stop any previous streaming fallback source.
+	if (usingStreaming.load(std::memory_order_acquire))
+	{
+		transportSource.stop();
+		transportSource.setSource(nullptr);
+		readerSource.reset();
+	}
+
+	usingStreaming.store(false, std::memory_order_release);
+	trackSource.queueBuffer(std::move(buffer));
+	resetCommonTrackState(audioURL);
+}
+
+TrackBufferPtr DJAudioPlayer::getTrackBuffer() const
+{
+	return trackSource.getCurrentBuffer();
+}
+
+void DJAudioPlayer::reclaimRetiredBuffers()
+{
+	trackSource.reclaimRetiredBuffers();
+}
+
+void DJAudioPlayer::loadURL(juce::URL audioURL)
+{
 	loadingState.store(LoadingState::Loading, std::memory_order_release);
 	auto* reader = formatManager.createReaderFor(audioURL.createInputStream(false));
-	if (reader != nullptr) {
-		std::unique_ptr<juce::AudioFormatReaderSource> newSource(new juce::AudioFormatReaderSource(reader, true));
+	if (reader != nullptr)
+	{
+		auto newSource = std::make_unique<juce::AudioFormatReaderSource>(reader, true);
 		installLoadedSource(std::move(newSource), reader->sampleRate, audioURL);
 	}
 	else
@@ -464,359 +611,258 @@ void DJAudioPlayer::loadURL(juce::URL audioURL) {
 		loaded.store(false, std::memory_order_release);
 		loadingState.store(LoadingState::Failed, std::memory_order_release);
 	}
-};
+}
 
-/**
- * Implementation of installLoadedSource method for DJAudioPlayer
- *
- * Hands ownership of a pre-built reader source to this player. Called on the
- * message thread by AudioEngine after off-thread reader creation.
- */
 void DJAudioPlayer::installLoadedSource(std::unique_ptr<juce::AudioFormatReaderSource> newSource,
-										double sampleRate,
-										juce::URL audioURL)
+                                        double sampleRate,
+                                        juce::URL audioURL)
 {
-	// Replace transport source. AudioTransportSource::setSource takes its
-	// internal CriticalSection; the audio callback also takes that lock,
-	// but the contention window is microseconds.
+	if (newSource == nullptr)
+		return;
+
+	auto* reader = newSource->getAudioFormatReader();
+	const double durationSecs = (reader != nullptr && sampleRate > 0.0)
+		? (double) reader->lengthInSamples / sampleRate
+		: 0.0;
+
+	// For tracks up to 20 minutes, decode into an immutable TrackBuffer so
+	// playback, seeks, and loops run purely from memory via TrackSource.
+	if (reader != nullptr && durationSecs > 0.0 && durationSecs <= TrackBuffer::kMaxInMemorySeconds)
+	{
+		auto buf = std::make_shared<TrackBuffer>();
+		buf->sampleRate      = sampleRate;
+		buf->lengthInSamples = reader->lengthInSamples;
+		buf->url             = audioURL;
+		const int numCh = juce::jmax(1, juce::jmin(2, (int) reader->numChannels));
+		buf->samples.setSize(numCh, (int) reader->lengthInSamples, false, false, false);
+		reader->read(&buf->samples, 0, (int) reader->lengthInSamples, 0, true, numCh > 1);
+		installTrackBuffer(std::move(buf), audioURL);
+		return;
+	}
+
+	// Streaming fallback for very long files (> 20 minutes).
+	trackSource.queueBuffer(nullptr);
 	transportSource.setSource(newSource.get(), 0, nullptr, sampleRate);
 	readerSource = std::move(newSource);
-	loadedFileName = audioURL.getFileName();
-	currentAudioURL = audioURL;
-
-	// Reset BPM + loop state on every track change.
-	detectedBpm = 0.0;
-	beatGrid = BeatGrid();
-	loopInSecs.store(-1.0, std::memory_order_release);
-	loopOutSecs.store(-1.0, std::memory_order_release);
-	loopActive.store(false, std::memory_order_release);
-
-	loaded.store(true, std::memory_order_release);
-	loadingState.store(LoadingState::Loaded, std::memory_order_release);
+	usingStreaming.store(true, std::memory_order_release);
+	resetCommonTrackState(audioURL);
 }
 
 //==============================================================================
 
-/**
- * Implementation of getRMSLevel method for DJAudioPlayer
- *
- * Returns the level data member
- *
- */
-float DJAudioPlayer::getRMSLevel() {
+float DJAudioPlayer::getRMSLevel()
+{
 	return level.load(std::memory_order_acquire);
-};
-
-/**
- * Implementation of getPositionRelative method for DJAudioPlayer
- *
- * Returns the relative position of the AudioTransportSource data member.
- * Value returned is between 0 and 1.
- *
- */
-double DJAudioPlayer::getPositionRelative() {
-	return (transportSource.getLengthInSeconds() == 0 ? 0 : transportSource.getCurrentPosition() / transportSource.getLengthInSeconds());
 }
 
-/**
- * Implementation of getLengthInSeconds method for DJAudioPlayer
- *
- * Returns the total length in seconds of the loaded audio source.
- */
-double DJAudioPlayer::getLengthInSeconds() {
-	return transportSource.getLengthInSeconds();
+double DJAudioPlayer::getPositionRelative()
+{
+	if (usingStreaming.load(std::memory_order_acquire))
+	{
+		const double len = transportSource.getLengthInSeconds();
+		return len <= 0.0 ? 0.0 : transportSource.getCurrentPosition() / len;
+	}
+	return trackSource.getPositionRelative();
+}
+
+double DJAudioPlayer::getLengthInSeconds()
+{
+	if (usingStreaming.load(std::memory_order_acquire))
+		return transportSource.getLengthInSeconds();
+	return trackSource.getLengthInSeconds();
 }
 
 //==============================================================================
+// Continuous controls (latest value wins atomics, M4)
 
-/**
- * Implementation of setGain method for DJAudioPlayer
- *
- * Checks if gain value passed in is called from a volume
- * functionality before setting the playerVolume.
- * Non volume functionality would impact the cross fader
- * volume.
- * Calls the setGain method on the AudioTransportSource data member,
- * passing in the multiplication of the player volume and cross fader volume.
- *
- */
-void DJAudioPlayer::setGain(double gain, bool isVol) {
-	if (gain < 0 || gain > 1.0) {
-		DBG("DJAudioPlayer:: setGain Gain should be between 0 and 1");
+void DJAudioPlayer::setGain(double gain, bool isVol)
+{
+	if (gain < 0.0 || gain > 1.0)
+	{
+		DBG("DJAudioPlayer::setGain Gain should be between 0 and 1");
 		return;
 	}
-	AudioCommand cmd;
-	cmd.tag = isVol ? AudioCommand::Tag::SetGainPlayer
-	                : AudioCommand::Tag::SetGainCrossfade;
-	cmd.doublePayload = gain;
-	commandFifo.push(cmd);
-};
+	if (isVol) playerVolTarget.store(gain, std::memory_order_release);
+	else       crossFadeVolTarget.store(gain, std::memory_order_release);
+}
 
-/**
- * Implementation of setSpeed method for DJAudioPlayer
- *
- * If conditional acting as guard clause, ensuring resampling
- * ratio isnt set below 0 or above 100.
- * Sets ResamplingAudioSource data member's resampling ratio with
- * passed in value
- *
- */
-void DJAudioPlayer::setSpeed(double ratio) {
-	if (ratio < 0 || ratio > 100.0) {
-		DBG("DJAudioPlayer:: setSpeed Ratio should be between 0 and 100");
+void DJAudioPlayer::setTrimDb(double db)
+{
+	trimDbTarget.store(juce::jlimit(-12.0, 12.0, db), std::memory_order_release);
+}
+
+void DJAudioPlayer::setSpeed(double ratio)
+{
+	if (ratio < 0.0 || ratio > 100.0)
+	{
+		DBG("DJAudioPlayer::setSpeed Ratio should be between 0 and 100");
 		return;
 	}
-	// Update the UI-visible cached ratio immediately so getSpeedRatio() and
-	// any beat-grid display logic see the latest value before the audio
-	// thread drains the command.
+	speedTarget.store(ratio, std::memory_order_release);
 	currentSpeedRatio.store(ratio, std::memory_order_release);
-	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetSpeed; cmd.doublePayload = ratio;
-	commandFifo.push(cmd);
-};
+}
 
-/**
- * Implementation of setPosition method for DJAudioPlayer
- *
- * Sets the playback position by calling setPosition method
- * in the AudioTransportSource data member
- *
- */
-void DJAudioPlayer::setPosition(double posInSecs) {
+void DJAudioPlayer::setPosition(double posInSecs)
+{
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetPosition; cmd.doublePayload = posInSecs;
-	commandFifo.push(cmd);
-};
+	postCommand(cmd);
+}
 
-/**
- * Implementation of setPositionRelative method for DJAudioPlayer
- *
- * If conditional guard clause ensuring passed in value is between 0 and 1.
- * Converts value into a length in seconds and calls setPosition with converted value.
- *
- */
-void DJAudioPlayer::setPositionRelative(double pos) {
-	if (pos < 0 || pos > 1) {
-		DBG("DJAudioPlayer:: setPositionRelative pos should be between 0 and 1");
+void DJAudioPlayer::setPositionRelative(double pos)
+{
+	if (pos < 0.0 || pos > 1.0)
+	{
+		DBG("DJAudioPlayer::setPositionRelative pos should be between 0 and 1");
 		return;
 	}
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetPositionRelative; cmd.doublePayload = pos;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of setFilter method for DJAudioPlayer
- *
- * Sets the high pass IIRCoefficients or low pass IIRCoefficients
- * on the IIRFilterAudioSource data members depending on the freq
- * value passed in
- *
- */
-void DJAudioPlayer::setFilter(double freq) {
-	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetFilter; cmd.doublePayload = freq;
-	commandFifo.push(cmd);
+void DJAudioPlayer::setFilter(double freq)
+{
+	filterTarget.store(juce::jlimit(-20000.0, 20000.0, freq), std::memory_order_release);
 }
 
-/**
- * Implementation of setLBFilter method for DJAudioPlayer
- *
- * Sets the low shelf IIRCoefficients on the IIRFilterAudioSource
- * data member depending on the gain value passed in
- *
- */
-void DJAudioPlayer::setLBFilter(double gain) {
-	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetLBFilter; cmd.doublePayload = gain;
-	commandFifo.push(cmd);
-};
+void DJAudioPlayer::setLBFilter(double gain)
+{
+	eqLowTarget.store(juce::jlimit(0.0, 2.0, gain), std::memory_order_release);
+}
 
-/**
- * Implementation of setMBFilter method for DJAudioPlayer
- *
- * Sets the peak filter IIRCoefficients on the IIRFilterAudioSource
- * data member depending on the gain value passed in
- *
- */
-void DJAudioPlayer::setMBFilter(double gain) {
-	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetMBFilter; cmd.doublePayload = gain;
-	commandFifo.push(cmd);
-};
+void DJAudioPlayer::setMBFilter(double gain)
+{
+	eqMidTarget.store(juce::jlimit(0.0, 2.0, gain), std::memory_order_release);
+}
 
-/**
- * Implementation of setHBFilter method for DJAudioPlayer
- *
- * Sets the high shelf IIRCoefficients on the IIRFilterAudioSource
- * data member depending on the gain value passed in
- *
- */
-void DJAudioPlayer::setHBFilter(double gain) {
-	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetHBFilter; cmd.doublePayload = gain;
-	commandFifo.push(cmd);
-};
+void DJAudioPlayer::setHBFilter(double gain)
+{
+	eqHighTarget.store(juce::jlimit(0.0, 2.0, gain), std::memory_order_release);
+}
+
+float DJAudioPlayer::eqKnobToGain(double knobVal) noexcept
+{
+	const double clamped = juce::jlimit(0.0, 2.0, knobVal);
+	if (clamped <= 0.0)
+		return 0.0f;
+	if (clamped <= 1.0)
+		return (float) clamped;
+	return juce::Decibels::decibelsToGain(6.0f * (float) (clamped - 1.0));
+}
 
 //==============================================================================
 
-/**
- * Implementation of getDetectedBpm method for DJAudioPlayer
- *
- * Returns the BPM from the beat grid (may be manual override or detected).
- */
-double DJAudioPlayer::getDetectedBpm() const {
+double DJAudioPlayer::getDetectedBpm() const
+{
 	return detectedBpm;
 }
 
-/**
- * Implementation of getCurrentBpm method for DJAudioPlayer
- *
- * Returns the effective BPM adjusted by the current speed ratio.
- */
-double DJAudioPlayer::getCurrentBpm() const {
+double DJAudioPlayer::getCurrentBpm() const
+{
 	return beatGrid.bpm * currentSpeedRatio.load(std::memory_order_acquire);
 }
 
-/**
- * Implementation of getSpeedRatio method for DJAudioPlayer
- *
- * Returns the current resampling speed ratio.
- */
-double DJAudioPlayer::getSpeedRatio() const {
+double DJAudioPlayer::getSpeedRatio() const
+{
 	return currentSpeedRatio.load(std::memory_order_acquire);
 }
 
-/**
- * Implementation of getBeatGrid method for DJAudioPlayer
- *
- * Returns the current beat grid.
- */
-const BeatGrid& DJAudioPlayer::getBeatGrid() const {
+const BeatGrid& DJAudioPlayer::getBeatGrid() const
+{
 	return beatGrid;
 }
 
-/**
- * Implementation of beatJump method for DJAudioPlayer
- *
- * Jumps the playhead forward or backward by a given number of beats.
- * Requires a valid BPM in the beat grid to calculate beat duration.
- */
-void DJAudioPlayer::beatJump(int beats) {
+void DJAudioPlayer::beatJump(int beats)
+{
 	if (! loaded.load(std::memory_order_acquire) || beatGrid.bpm <= 0.0)
 		return;
 
 	const double secondsPerBeat = 60.0 / beatGrid.bpm;
 	const double jumpSecs       = beats * secondsPerBeat;
-	const double currentPos     = transportSource.getCurrentPosition();
-	double       newPos         = currentPos + jumpSecs;
+	const double currentPos     = usingStreaming.load(std::memory_order_acquire)
+		? transportSource.getCurrentPosition()
+		: trackSource.getCurrentPositionSeconds();
+	const double len = getLengthInSeconds();
+	const double newPos = juce::jlimit(0.0, len, currentPos + jumpSecs);
 
-	if (newPos < 0.0) newPos = 0.0;
-	const double len = transportSource.getLengthInSeconds();
-	if (newPos > len) newPos = len;
-
-	// Route the actual seek through the FIFO so the audio thread is the
-	// only thing that calls transportSource.setPosition.
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetPosition; cmd.doublePayload = newPos;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
 //==============================================================================
 
-/**
- * Implementation of setLoopIn method for DJAudioPlayer
- *
- * Stores the current playback position as the loop-in point.
- */
-void DJAudioPlayer::setLoopIn() {
+void DJAudioPlayer::setLoopIn()
+{
 	if (! loaded.load(std::memory_order_acquire)) return;
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetLoopIn;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of setLoopOut method for DJAudioPlayer
- *
- * Stores the current playback position as the loop-out point
- * and activates looping if the in point is already set.
- */
-void DJAudioPlayer::setLoopOut() {
+void DJAudioPlayer::setLoopOut()
+{
 	if (! loaded.load(std::memory_order_acquire)) return;
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::SetLoopOut;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of toggleReloop method for DJAudioPlayer
- *
- * Toggles loop on/off. When re-enabling, jumps back to the loop-in point.
- */
-void DJAudioPlayer::toggleReloop() {
+void DJAudioPlayer::toggleReloop()
+{
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::ToggleReloop;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of halveLoop method for DJAudioPlayer
- *
- * Halves the loop length by moving the out point halfway between in and current out.
- */
-void DJAudioPlayer::halveLoop() {
+void DJAudioPlayer::halveLoop()
+{
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::HalveLoop;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of doubleLoop method for DJAudioPlayer
- *
- * Doubles the loop length by extending the out point, clamped to track length.
- */
-void DJAudioPlayer::doubleLoop() {
+void DJAudioPlayer::doubleLoop()
+{
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::DoubleLoop;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of clearLoop method for DJAudioPlayer
- *
- * Clears all loop points and deactivates looping.
- */
-void DJAudioPlayer::clearLoop() {
+void DJAudioPlayer::clearLoop()
+{
 	AudioCommand cmd; cmd.tag = AudioCommand::Tag::ClearLoop;
-	commandFifo.push(cmd);
+	postCommand(cmd);
 }
 
-/**
- * Implementation of isLooping method for DJAudioPlayer
- */
-bool DJAudioPlayer::isLooping() const {
-	return loopActive.load(std::memory_order_acquire);
+bool DJAudioPlayer::isLooping() const
+{
+	return usingStreaming.load(std::memory_order_acquire)
+		? streamLoopActive.load(std::memory_order_acquire)
+		: trackSource.isLooping();
 }
 
-/**
- * Implementation of getLoopInRelative method for DJAudioPlayer
- */
-double DJAudioPlayer::getLoopInRelative() const {
-	const double in = loopInSecs.load(std::memory_order_acquire);
-	if (in < 0.0 || transportSource.getLengthInSeconds() <= 0.0)
-		return -1.0;
-	return in / transportSource.getLengthInSeconds();
+double DJAudioPlayer::getLoopInRelative() const
+{
+	if (usingStreaming.load(std::memory_order_acquire))
+	{
+		const double in  = streamLoopInSecs.load(std::memory_order_acquire);
+		const double len = transportSource.getLengthInSeconds();
+		return (in >= 0.0 && len > 0.0) ? in / len : -1.0;
+	}
+	return trackSource.getLoopInRelative();
 }
 
-/**
- * Implementation of getLoopOutRelative method for DJAudioPlayer
- */
-double DJAudioPlayer::getLoopOutRelative() const {
-	const double out = loopOutSecs.load(std::memory_order_acquire);
-	if (out < 0.0 || transportSource.getLengthInSeconds() <= 0.0)
-		return -1.0;
-	return out / transportSource.getLengthInSeconds();
+double DJAudioPlayer::getLoopOutRelative() const
+{
+	if (usingStreaming.load(std::memory_order_acquire))
+	{
+		const double out = streamLoopOutSecs.load(std::memory_order_acquire);
+		const double len = transportSource.getLengthInSeconds();
+		return (out >= 0.0 && len > 0.0) ? out / len : -1.0;
+	}
+	return trackSource.getLoopOutRelative();
 }
 
 //==============================================================================
 
-/**
- * Implementation of setBeatGrid method for DJAudioPlayer
- *
- * Updates the beat grid for the loaded track.
- */
-void DJAudioPlayer::setBeatGrid(const BeatGrid& grid) {
+void DJAudioPlayer::setBeatGrid(const BeatGrid& grid)
+{
 	beatGrid = grid;
 	if (! isPlausibleBpm(beatGrid.bpm))
 		beatGrid.bpm = 0.0;
 	detectedBpm = beatGrid.bpm;
 }
-

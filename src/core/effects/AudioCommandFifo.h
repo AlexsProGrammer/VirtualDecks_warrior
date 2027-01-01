@@ -20,6 +20,7 @@ struct AudioCommand
 
 		// Transport
 		Start,
+		Stop,
 
 		// Speed / gain
 		SetSpeed,             // doublePayload = ratio
@@ -67,10 +68,12 @@ struct AudioCommand
  * Producer: UI message thread (slider listeners, buttons, sync timer).
  * Consumer: audio callback (DJAudioPlayer::getNextAudioBlock).
  *
- * Capacity is fixed at construction. Overflowing commands are dropped (the
- * audio thread always sees the latest user intent on its next callback;
- * coalescing slider spam is acceptable because applying a few stale values is
- * cheap and the freshest value is always at the head).
+ * Capacity is fixed at construction. Continuous control values (gain, trim,
+ * EQ, filter, tempo) are passed via atomics with "latest value wins" in
+ * DJAudioPlayer so this queue only carries discrete events and practically
+ * never fills up. If it does fill up, the newly pushed command is dropped
+ * (not the oldest queued command) and push() returns false so the caller
+ * can log the failure on the UI thread.
  */
 template <int Capacity = 256>
 class AudioCommandFifo
@@ -80,7 +83,7 @@ public:
 
 	/**
 	 * Push a command from the producer (UI) thread. Returns false if the
-	 * FIFO was full and the command was dropped.
+	 * FIFO was full and the new command was dropped.
 	 */
 	bool push(const AudioCommand& cmd) noexcept
 	{

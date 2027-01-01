@@ -1,448 +1,341 @@
-
 #pragma once
 #include <JuceHeader.h>
+#include <array>
 #include <atomic>
 #include "../analysis/BeatGrid.h"
 #include "../effects/AudioCommandFifo.h"
 #include "../effects/FxChain.h"
+#include "TrackBuffer.h"
+#include "TrackSource.h"
 
 /**
  * Definition of a DJAudioplayer
  *
  * An AudioSource class that contains general player functionality.
- * Acts as an AudioSource interface that contains load, gain, playback
- * and filter functionality
  *
+ * Signal path (Plan 03):
+ *   TrackBuffer -> TrackSource (play/pause fades, jumps, exact loop, crossfade)
+ *               -> tempo (resampling)
+ *               -> trim (-12 to +12 dB, smoothed)
+ *               -> 3-band Linkwitz-Riley EQ (250 Hz / 2.5 kHz, all-pass aligned)
+ *               -> HP/LP filter (smoothed, 32-sample sub-block coeff update)
+ *               -> FxChain (Pad -> Beat -> Release)
+ *               -> [headphone cue tap]
+ *               -> fader x crossfader (smoothed)
+ *               -> [cue mute ramp]
+ *               -> output
  */
 class DJAudioPlayer : public juce::AudioSource {
 public:
 
 	//==============================================================================
 
-	/**
-		* Class Constructor for DJAudioPlayer, initializes member variables.
-		*
-		* @param juce::AudioFormatManager reference
-	*/
-	DJAudioPlayer(juce::AudioFormatManager& formatManager);
-
-	/**
-		* Class destructor for DJAudioPlayer
-	*/
-	~DJAudioPlayer();
+	explicit DJAudioPlayer(juce::AudioFormatManager& formatManager);
+	~DJAudioPlayer() override;
 
 	//==============================================================================
 
-	/**
-		* Prepares audio source members
-		*
-		* @param Expected samples in a block
-		* @param Number of samples per second
-	*/
 	void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
-
-	/**
-		* Called repeatedly to fetch subsequent blocks of audio data.
-		*
-		* @param juce::AudioSourceChannelInfo&: Buffer to be filled by audio source
-	*/
 	void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
-
-	/**
-		* Release resources on audio sources.
-	*/
 	void releaseResources() override;
 
 	//==============================================================================
 
-	/**
-		* Start playing the file
-	*/
+	/// Start playback (queued on the command FIFO, never blocks).
 	void start();
 
-	/**
-	   * Stop playing the file
-   */
+	/// Stop playback (queued on the command FIFO, returns immediately even if no audio device runs).
 	void stop();
 
-	/**
-	   * Returns true if the DJAudioPlayer is playing on the audio source, and false otherwise
-   */
+	/// Returns true if the player is currently playing (or has a pending Start).
 	bool isPlaying();
 
-	/**
-	   * Returns true if player is loaded with an audio file
-   */
+	/// Returns true if player is loaded with an audio file.
 	bool isLoaded();
 
-	/**
-	   * Returns the juce::URL of the loaded audio file.
-   */
+	/// Returns the juce::URL of the loaded audio file.
 	juce::URL returnURL();
 
-	/**
-		* Loads URL into the transport source.
-		*
-		* WARNING: this performs synchronous file I/O and format probing on the
-		* calling thread. Prefer AudioEngine::requestLoad() which moves that work
-		* onto a background ThreadPool. Retained for legacy callers.
-		*
-		* @param juce::URL of audio file to be loaded
-	*/
+	/// Synchronous load (legacy helper; prefer AudioEngine::requestLoad).
 	void loadURL(juce::URL audioURL);
 
-	/**
-		* Install a pre-built AudioFormatReaderSource. Must be invoked on the
-		* message thread (the AudioEngine load pool calls this via
-		* MessageManager::callAsync once the reader has been created off-thread).
-		* Hands ownership of the source to this player and atomically marks the
-		* deck as Loaded.
-		*
-		* @param newSource Heap-allocated reader source (ownership transferred).
-		* @param sampleRate Source sample rate captured during reader creation.
-		* @param audioURL  Original URL for state tracking.
-	*/
-	void installLoadedSource(std::unique_ptr<juce::AudioFormatReaderSource> newSource,
-							double sampleRate,
-							juce::URL audioURL);
+	/// Install a pre-decoded in-memory TrackBuffer. Must be called on the message thread.
+	void installTrackBuffer(TrackBufferPtr buffer, juce::URL audioURL);
 
 	/**
-		* Loading-state of the deck. Used by DeckGUI to disable controls and
-		* show a "Loading…" overlay while a track is being prepared off-thread.
-	*/
+	 * Install a pre-built AudioFormatReaderSource. For tracks up to
+	 * TrackBuffer::kMaxInMemorySeconds, decodes into a TrackBuffer for
+	 * dropout-free playback and exact loops; longer tracks fall back to
+	 * streaming via AudioTransportSource.
+	 */
+	void installLoadedSource(std::unique_ptr<juce::AudioFormatReaderSource> newSource,
+	                         double sampleRate,
+	                         juce::URL audioURL);
+
+	/// Return the current in-memory TrackBuffer (for BPM / waveform reuse). UI thread only.
+	TrackBufferPtr getTrackBuffer() const;
+
+	/// Reclaim any TrackBuffers that the audio thread has finished reading. UI thread only.
+	void reclaimRetiredBuffers();
+
+	//==============================================================================
+
 	enum class LoadingState { Idle, Loading, Loaded, Failed };
 
-	/// Returns the current loading state (atomic, safe from any thread).
 	LoadingState getLoadingState() const noexcept { return loadingState.load(std::memory_order_acquire); }
-
-	/// Marks the deck as loading. Called by AudioEngine before queueing the load job.
 	void markLoading() noexcept { loadingState.store(LoadingState::Loading, std::memory_order_release); }
-
-	/// Marks the deck as failed (e.g. unreadable file). Called from the message thread.
 	void markLoadFailed() noexcept { loadingState.store(LoadingState::Failed, std::memory_order_release); }
 
 	//==============================================================================
 
-	/**
-	   * Returns the rms level of the audio source via the level variable member
-   */
 	float getRMSLevel();
-
-	/**
-	   * Get the relative position of the playhead
-   */
 	double getPositionRelative();
-
-	/**
-	   * Get the total length of the loaded track in seconds
-	 */
 	double getLengthInSeconds();
 
-	//==============================================================================
+	/// Returns true if the deck clipped since the last consumeClipIndicator() call.
+	bool isClipping() const noexcept { return clipping.load(std::memory_order_acquire); }
 
-	/**
-		* Set gain of the file
-		*
-		*  @param Gain of audio source, between 0 to 1
-		*  @param True if called from volume functionality, false otherwise.
-	*/
+	/// Reads and clears the latched per-deck clip indicator.
+	bool consumeClipIndicator() noexcept { return clipping.exchange(false, std::memory_order_acq_rel); }
+
+	//==============================================================================
+	// Continuous controls (atomic "latest value wins", smoothed on audio thread)
+
+	/// Set fader (isVol=true) or crossfader (isVol=false) gain, 0.0 .. 1.0.
 	void setGain(double gain, bool isVol = true);
 
-	/**
-		* Set speed of file playing by setting resampling audio source ratio
-		*
-		* @param Ratio of the resampling source
-	*/
+	/// Set per-deck trim gain in dB (-12.0 .. +12.0).
+	void setTrimDb(double db);
+
+	/// Get per-deck trim gain in dB.
+	double getTrimDb() const noexcept { return trimDbTarget.load(std::memory_order_acquire); }
+
+	/// Set speed/resampling ratio (0.0 .. 100.0).
 	void setSpeed(double ratio);
 
-	/**
-		* Set position of the file playback in seconds
-		*
-		* @param Position of the audio source playback in seconds.
-	*/
+	/// Set playback position in seconds (queued event).
 	void setPosition(double posInSecs);
 
-	/**
-		* Set relative position of the file playback, calls setPosition
-		*
-		* @param Relative position of the audio source playback between 0 and 1.
-	*/
+	/// Set relative playback position 0.0 .. 1.0 (queued event).
 	void setPositionRelative(double pos);
 
-	/**
-	   * Sets the IIR coefficients of audioLPFilter and audioHPFilter audio sources
-	   *
-	   * @param Frequency to perform low or high pass from -20000 to 20000.
-   */
+	/// Set HP/LP filter position (-20000 .. +20000, 0 = bypass).
 	void setFilter(double freq);
 
-	/**
-	   * Sets the IIR coefficients of audioLBFilter audio source
-	   *
-	   * @param Gain factor of the audio source in the low band.
-   */
+	/// Set low EQ band knob (0.0 = full kill, 1.0 = 0 dB, 2.0 = +6 dB).
 	void setLBFilter(double gain);
 
-	/**
-	   * Sets the IIR coefficients of audioMBFilter audio source
-	   *
-	   * @param Gain factor of the audio source in the mid band.
-   */
+	/// Set mid EQ band knob (0.0 = full kill, 1.0 = 0 dB, 2.0 = +6 dB).
 	void setMBFilter(double gain);
 
-	/**
-	   * Sets the IIR coefficients of audioHBFilter audio source
-	   *
-	   * @param Gain factor of the audio source in the high band.
-   */
+	/// Set high EQ band knob (0.0 = full kill, 1.0 = 0 dB, 2.0 = +6 dB).
 	void setHBFilter(double gain);
+
+	/// Maps an EQ knob value in [0.0, 2.0] to linear gain (0 = kill, 1 = 0 dB, 2 = +6 dB).
+	static float eqKnobToGain(double knobVal) noexcept;
 
 	//==============================================================================
 
-	/**
-	 * Get the detected or manually set BPM of the loaded track.
-	 * Returns 0.0 if no BPM has been determined.
-	 */
 	double getDetectedBpm() const;
-
-	/**
-	 * Get the effective BPM (detected BPM adjusted by current speed ratio).
-	 */
 	double getCurrentBpm() const;
-
-	/**
-	 * Get the current speed/resampling ratio.
-	 */
 	double getSpeedRatio() const;
-
-	/**
-	 * Jump forward or backward by a given number of beats.
-	 * Uses the current beat grid BPM to calculate the distance.
-	 *
-	 * @param beats Number of beats to jump (negative = backward)
-	 */
 	void beatJump(int beats);
 
 	//==============================================================================
 
-	/**
-	 * Set the loop-in point at the current playback position.
-	 */
 	void setLoopIn();
-
-	/**
-	 * Set the loop-out point at the current playback position and activate looping.
-	 */
 	void setLoopOut();
-
-	/**
-	 * Toggle loop on/off. If loop points are set, re-enable or disable looping.
-	 */
 	void toggleReloop();
-
-	/**
-	 * Halve the loop length by moving the loop-out point closer to loop-in.
-	 */
 	void halveLoop();
-
-	/**
-	 * Double the loop length by moving the loop-out point further from loop-in.
-	 */
 	void doubleLoop();
-
-	/**
-	 * Clear all loop points and deactivate looping.
-	 */
 	void clearLoop();
-
-	/**
-	 * @return True if a loop is currently active.
-	 */
 	bool isLooping() const;
-
-	/**
-	 * Get the loop-in position as a relative value (0 to 1).
-	 * Returns -1.0 if not set.
-	 */
 	double getLoopInRelative() const;
-
-	/**
-	 * Get the loop-out position as a relative value (0 to 1).
-	 * Returns -1.0 if not set.
-	 */
 	double getLoopOutRelative() const;
 
 	//==============================================================================
 
-	/**
-	 * Get the current beat grid for the loaded track.
-	 */
 	const BeatGrid& getBeatGrid() const;
-
-	/**
-	 * Set the beat grid for the loaded track.
-	 *
-	 * @param grid The BeatGrid to apply
-	 */
 	void setBeatGrid(const BeatGrid& grid);
 
 	//==============================================================================
 
 	/**
-	 * Producer-side handle to push an AudioCommand onto this player's FIFO.
-	 * Safe to call from the UI message thread. The command is consumed at the
-	 * top of the next getNextAudioBlock callback.
+	 * Push a discrete AudioCommand onto this player's FIFO.
+	 * Returns false if the queue was full and the command was dropped.
 	 */
-	bool postCommand(const AudioCommand& cmd) noexcept { return commandFifo.push(cmd); }
+	bool postCommand(const AudioCommand& cmd) noexcept;
 
 	//==============================================================================
 
-	/**
-	 * Direct access to this player's FX chain. The chain is built once in
-	 * the constructor; UI components use it to enumerate processors, drive
-	 * parameter sliders (via atomic FxParameter::set) and read selection
-	 * state. Mutations that affect audio-thread state (selection / engage)
-	 * MUST be posted through postCommand() rather than mutating the chain
-	 * directly.
-	 */
 	FxChain&       getFxChain()       noexcept { return fxChain; }
 	const FxChain& getFxChain() const noexcept { return fxChain; }
 
 	//==============================================================================
 	// Headphone cue tap
 
-	/**
-	 * Enable or disable copying this deck's processed output into the cue ring
-	 * buffer so a separate headphone device callback can consume it.
-	 * Safe to call from the message thread at any time.
-	 */
 	void enableCueTap(bool enable) noexcept;
-
-	/**
-	 * Mute this deck on the master output. When true, the processed audio is still
-	 * copied to the cue ring buffer (headphones hear the audio) but the master output
-	 * is zeroed. Used to implement the DJ monitor behavior where CUE routes a deck's
-	 * audio to headphones only. Safe to call from the message thread at any time.
-	 */
 	void setMasterMuted(bool mute) noexcept;
-
-	/**
-	 * Read up to numSamples frames from the cue ring buffer into destChannels.
-	 * Returns the number of frames actually read (may be less if buffer is
-	 * starved). Remaining output frames are zeroed by the caller.
-	 * Must be called from the headphone audio thread only.
-	 */
 	int readCueTap(float* const* destChannels, int numChannels, int numSamples) noexcept;
 
 	//==============================================================================
 
-	/// Drain pending commands from the audio thread. Allocation- and lock-free.
 	void drainCommands() noexcept;
-
-	/// Apply a single command on the audio thread. Called only by drainCommands.
 	void applyCommand(const AudioCommand& cmd) noexcept;
 
+	//==============================================================================
 
-	/// Reference assigned to the AudioFormatManager passed into the constructor
 	juce::AudioFormatManager& formatManager;
 
-	/// Reader source for the audio url
+	/// Primary lock-free in-memory transport (Plan 03).
+	TrackSource trackSource;
+	juce::ResamplingAudioSource resampleSource { &trackSource, false, 2 };
+
+	/// Streaming fallback for tracks longer than TrackBuffer::kMaxInMemorySeconds.
 	std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
-
-	/// AudioTransportSource to manage basic gain and playback controls.
 	juce::AudioTransportSource transportSource;
+	juce::ResamplingAudioSource streamResampleSource { &transportSource, false, 2 };
+	std::atomic<bool> usingStreaming { false };
 
-	/// ResamplingAudioSource to manage resampling ratio controls
-	juce::ResamplingAudioSource resampleSource{ &transportSource, false, 2 };
+	/// Per-deck FX engine (invoked in-place after EQ and HP/LP filter).
+	FxChain fxChain { nullptr };
 
-	/// IIRFilterAudioSource to manage low band filter controls
-	juce::IIRFilterAudioSource audioLBFilter{ &resampleSource , false };
-
-	/// IIRFilterAudioSource to manage mid band filter controls
-	juce::IIRFilterAudioSource audioMBFilter{ &audioLBFilter , false };
-
-	/// IIRFilterAudioSource to manage high band filter controls
-	juce::IIRFilterAudioSource audioHBFilter{ &audioMBFilter , false };
-
-	/// IIRFilterAudioSource to manage high pass filter controls
-	juce::IIRFilterAudioSource audioHPFilter{ &audioHBFilter , false };
-
-	/// IIRFilterAudioSource to manage low pass filter controls
-	juce::IIRFilterAudioSource audioLPFilter{ &audioHPFilter , false };
-
-	/// Per-deck FX engine. Wraps audioLPFilter as its upstream and runs
-	/// Pad / Beat / Release slots in order on every audio block.
-	FxChain fxChain { &audioLPFilter };
-
-	/// juce::String to store the file name of the loaded url
 	juce::String loadedFileName;
+	double thisSampleRate = 44100.0;
 
-	/// double to store the sample rate
-	double thisSampleRate;
-
-	/// Atomic flag: true once a track is fully loaded and addressable.
 	std::atomic<bool> loaded { false };
-
-	/// Atomic loading-state for UI feedback (Idle/Loading/Loaded/Failed).
 	std::atomic<LoadingState> loadingState { LoadingState::Idle };
-
-	/// Atomic flag: when true, the master output buffer is zeroed after fxChain
-	/// processing so audio plays on headphones only (CUE monitoring). The cue tap
-	/// ring buffer still receives the unzeroed audio.
 	std::atomic<bool> cueMuted { false };
 
-	/// double to store the DeckGUI player volume (UI thread only).
-	double playerVol = 1;
+	/// Desired play state updated immediately on UI start()/stop(), kept in sync
+	/// with TrackSource on the audio thread.
+	std::atomic<bool> desiredPlaying { false };
 
-	/// double to store the cross fader volume (UI thread only).
-	double crossFadeVol = 1;
-
-	/// juce::URL to store the current loaded audio file's URL (UI thread only).
 	juce::URL currentAudioURL;
 
-	/// SPSC command FIFO: UI → audio thread.
+	/// SPSC command FIFO for discrete events only.
 	AudioCommandFifo<256> commandFifo;
 
-	/// Atomic RMS level: written by audio thread, read by UI timer.
 	std::atomic<float> level { -100.0f };
+	std::atomic<bool>  clipping { false };
 
-	/// Detected BPM from metadata or onset analysis (UI thread only).
 	double detectedBpm = 0.0;
-
-	/// Current speed/resampling ratio. Atomic because the audio-thread
-	/// command drain writes it (via SetSpeed) while UI getters read it.
 	std::atomic<double> currentSpeedRatio { 1.0 };
-
-	/// Beat grid for the loaded track (UI thread only - not read by audio thread).
 	BeatGrid beatGrid;
 
-	/// Loop-in position in seconds (-1.0 = not set). Atomic for audio-thread reads.
-	std::atomic<double> loopInSecs { -1.0 };
-
-	/// Loop-out position in seconds (-1.0 = not set). Atomic for audio-thread reads.
-	std::atomic<double> loopOutSecs { -1.0 };
-
-	/// Whether the loop is currently active. Atomic for audio-thread reads.
-	std::atomic<bool> loopActive { false };
-
-	/// Worst-case getNextAudioBlock duration in microseconds (written by audio thread,
-	/// read by destructor on message thread after audio device is closed).
 	std::atomic<int64_t> worstCaseCallbackMicros { 0 };
 
 	//==============================================================================
-	// Headphone cue tap ring buffer (SPSC: audio thread writes, headphone thread reads)
+	// Continuous control targets (atomics: latest value wins, M4)
+
+	std::atomic<double> playerVolTarget    { 1.0 };
+	std::atomic<double> crossFadeVolTarget { 1.0 };
+	std::atomic<double> trimDbTarget       { 0.0 };
+	std::atomic<double> speedTarget        { 1.0 };
+	std::atomic<double> eqLowTarget        { 1.0 };
+	std::atomic<double> eqMidTarget        { 1.0 };
+	std::atomic<double> eqHighTarget       { 1.0 };
+	std::atomic<double> filterTarget       { 0.0 };
+
+	//==============================================================================
+	// Headphone cue tap ring buffer
 
 	static constexpr int kCueFifoSize = 65536;
-
-	/// True when the cue tap is active. Written on message thread, read on audio thread.
 	std::atomic<bool> cueTapEnabled { false };
-
-	/// Lock-free SPSC index tracker for the cue ring buffer.
 	juce::AbstractFifo cueFifo { kCueFifoSize };
-
-	/// Ring buffer that holds the tapped stereo audio. Allocated once.
 	juce::AudioBuffer<float> cueBuffer { 2, kCueFifoSize };
 
 private:
-	void renderWithLoop(const juce::AudioSourceChannelInfo& info) noexcept;
+	/// Allocation-free 2nd-order RBJ biquad for the HP/LP DJ filter.
+	struct Biquad
+	{
+		float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+		float a1 = 0.0f, a2 = 0.0f;
+		float z1 = 0.0f, z2 = 0.0f;
+
+		void reset() noexcept { z1 = z2 = 0.0f; }
+
+		void setLowPass(double sampleRate, double freq) noexcept
+		{
+			constexpr double kQ = 0.7071067811865476;
+			const double safeSr = sampleRate > 0.0 ? sampleRate : 44100.0;
+			const double fc     = juce::jlimit(20.0, safeSr * 0.45, freq);
+			const double omega  = juce::MathConstants<double>::twoPi * fc / safeSr;
+			const double sn     = std::sin(omega);
+			const double cs     = std::cos(omega);
+			const double alpha  = sn / (2.0 * kQ);
+			const double a0     = 1.0 + alpha;
+			b0 = (float) (((1.0 - cs) * 0.5) / a0);
+			b1 = (float) ((1.0 - cs) / a0);
+			b2 = b0;
+			a1 = (float) ((-2.0 * cs) / a0);
+			a2 = (float) ((1.0 - alpha) / a0);
+		}
+
+		void setHighPass(double sampleRate, double freq) noexcept
+		{
+			constexpr double kQ = 0.7071067811865476;
+			const double safeSr = sampleRate > 0.0 ? sampleRate : 44100.0;
+			const double fc     = juce::jlimit(20.0, safeSr * 0.45, freq);
+			const double omega  = juce::MathConstants<double>::twoPi * fc / safeSr;
+			const double sn     = std::sin(omega);
+			const double cs     = std::cos(omega);
+			const double alpha  = sn / (2.0 * kQ);
+			const double a0     = 1.0 + alpha;
+			b0 = (float) (((1.0 + cs) * 0.5) / a0);
+			b1 = (float) (-(1.0 + cs) / a0);
+			b2 = b0;
+			a1 = (float) ((-2.0 * cs) / a0);
+			a2 = (float) ((1.0 - alpha) / a0);
+		}
+
+		float processSample(float x) noexcept
+		{
+			const float y = b0 * x + z1;
+			z1 = b1 * x - a1 * y + z2;
+			z2 = b2 * x - a2 * y;
+			return y;
+		}
+	};
+
+	void resetDspForSampleRate(double sampleRate) noexcept;
+	void updateFilterCoefficients(float filterPos) noexcept;
+	void processTrimEqAndFilter(juce::AudioBuffer<float>& buffer, int startSample, int numSamples) noexcept;
+	void resetCommonTrackState(const juce::URL& audioURL);
+
+	// 4th-order Linkwitz-Riley 3-band EQ (250 Hz & 2.5 kHz, all-pass aligned)
+	static constexpr float kEqLowCrossHz  = 250.0f;
+	static constexpr float kEqHighCrossHz = 2500.0f;
+	static constexpr int   kControlBlock  = 32;
+
+	juce::dsp::LinkwitzRileyFilter<float> eqLow1;
+	juce::dsp::LinkwitzRileyFilter<float> eqHigh1;
+	juce::dsp::LinkwitzRileyFilter<float> eqAllPass2;
+	juce::dsp::LinkwitzRileyFilter<float> eqLow2;
+	juce::dsp::LinkwitzRileyFilter<float> eqHigh2;
+
+	// Allocation-free HP/LP DJ filter (stereo)
+	std::array<Biquad, 2> hpFilter;
+	std::array<Biquad, 2> lpFilter;
+	int filterMode = 0; // 0 = bypass, 1 = HP, -1 = LP
+
+	// Control smoothers (~20 ms; cue mute ~5 ms)
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> playerGainSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> crossfadeGainSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> trimGainSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> eqLowSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> eqMidSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> eqHighSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> filterSmoother;
+	juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cueMuteSmoother;
+
+	// Streaming-mode loop fallback atomics (for tracks > 20 min)
+	std::atomic<double> streamLoopInSecs  { -1.0 };
+	std::atomic<double> streamLoopOutSecs { -1.0 };
+	std::atomic<bool>   streamLoopActive  { false };
+
+	// Last applied speed ratio on audio thread
+	double appliedSpeedRatio = 1.0;
+
+	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DJAudioPlayer)
 };

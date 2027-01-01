@@ -5,6 +5,7 @@ static constexpr const char* kHeadphoneStateTag = "HeadphoneDeviceState";
 static constexpr const char* kMasterStateTag = "MasterDeviceState";
 static constexpr const char* kMasterGainAttr = "masterGain";
 static constexpr const char* kHeadphoneGainAttr = "headphoneGain";
+static constexpr const char* kCrossfaderCurveAttr = "crossfaderCurve";
 static constexpr const char* kStartAtFirstHotCueAttr = "startAtFirstHotCue";
 
 juce::File AppSettings::getSettingsFile()
@@ -253,5 +254,33 @@ void AppSettings::saveHeadphoneGain(float gain)
 		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
 
 	root->setAttribute(kHeadphoneGainAttr, static_cast<double>(gain));
+	root->writeTo(f, juce::XmlElement::TextFormat{});
+}
+
+int AppSettings::loadCrossfaderCurve()
+{
+	const juce::File f = getSettingsFile();
+	if (!f.existsAsFile())
+		return 0;
+
+	auto root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		return 0;
+
+	return juce::jlimit(0, 2, root->getIntAttribute(kCrossfaderCurveAttr, 0));
+}
+
+void AppSettings::saveCrossfaderCurve(int curveIndex)
+{
+	const juce::File f = getSettingsFile();
+	f.getParentDirectory().createDirectory();
+
+	std::unique_ptr<juce::XmlElement> root;
+	if (f.existsAsFile())
+		root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
+
+	root->setAttribute(kCrossfaderCurveAttr, juce::jlimit(0, 2, curveIndex));
 	root->writeTo(f, juce::XmlElement::TextFormat{});
 }

@@ -69,6 +69,175 @@ public:
 			engine.setCueDeck(0);
 			expectLessThan(render(engine, 1.0), 0.001f);
 		}
+
+		beginTest("H1: stop() returns in under 1 ms with no audio device running");
+		{
+			DJAudioPlayer player(formats);
+			loadSignal(player, 10.0, tone);
+			player.start();
+			const double t0 = juce::Time::getMillisecondCounterHiRes();
+			player.stop();
+			const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - t0;
+			expectLessThan(elapsedMs, 1.0);
+			expect(! player.isPlaying());
+		}
+
+		beginTest("H1: start and stop before the next block leaves the deck stopped");
+		{
+			DJAudioPlayer player(formats);
+			player.prepareToPlay(kBlock, kRate);
+			loadSignal(player, 10.0, tone);
+			player.start();
+			player.stop();
+			const float rms = render(player, 0.2);
+			expect(! player.isPlaying());
+			expectLessThan(rms, 0.0001f);
+		}
+
+		beginTest("H1: TrackSource loop length is exact to the sample over 1000 passes");
+		{
+			auto buf = std::make_shared<TrackBuffer>();
+			buf->sampleRate      = kRate;
+			buf->lengthInSamples = 10000;
+			buf->samples.setSize(2, 10000);
+			buf->samples.clear();
+
+			// Write a single impulse at sample 1000 (loop-in).
+			buf->samples.setSample(0, 1000, 1.0f);
+			buf->samples.setSample(1, 1000, 1.0f);
+
+			TrackSource src;
+			src.prepareToPlay(kBlock, kRate);
+			src.queueBuffer(buf);
+			src.swapPendingBuffer();
+			src.setPositionSeconds(1000.0 / kRate);
+			src.setLoopIn();
+			src.setPositionSeconds(1200.0 / kRate);
+			src.setLoopOut();
+			src.setPositionSeconds(1000.0 / kRate);
+			src.start();
+
+			// Render exactly 1000 passes of 200 samples = 200000 samples.
+			juce::AudioBuffer<float> out(2, 500);
+			for (int i = 0; i < 400; ++i)
+				src.getNextAudioBlock({ &out, 0, 500 });
+
+			expectEquals(src.getSamplePosition(), (int64_t) 1000);
+		}
+
+		beginTest("M2: Linkwitz-Riley EQ at centre is within +/- 0.2 dB");
+		{
+			const double freqs[] = { 60.0, 250.0, 1000.0, 2500.0, 8000.0 };
+			for (double freq : freqs)
+			{
+				DJAudioPlayer player(formats);
+				player.prepareToPlay(kBlock, kRate);
+				const auto sine = [freq](double t) {
+					return 0.25f * (float) std::sin(juce::MathConstants<double>::twoPi * freq * t);
+				};
+				loadSignal(player, 2.0, sine);
+				player.setLBFilter(1.0);
+				player.setMBFilter(1.0);
+				player.setHBFilter(1.0);
+				player.start();
+				// Warm up filters/fades
+				render(player, 0.3);
+				const float outRms = render(player, 0.5);
+				const float inRms  = 0.25f / std::sqrt(2.0f);
+				const float errDb  = std::abs(juce::Decibels::gainToDecibels(outRms / inRms));
+				expectLessThan(errDb, 0.2f);
+			}
+		}
+
+		beginTest("M2: Linkwitz-Riley EQ full kill attenuates by at least 40 dB");
+		{
+			auto measureKillDb = [&](double freq, int band) -> float
+			{
+				DJAudioPlayer player(formats);
+				player.prepareToPlay(kBlock, kRate);
+				const auto sine = [freq](double t) {
+					return 0.5f * (float) std::sin(juce::MathConstants<double>::twoPi * freq * t);
+				};
+				loadSignal(player, 2.0, sine);
+				if (band == 0) player.setLBFilter(0.0);
+				if (band == 1) player.setMBFilter(0.0);
+				if (band == 2) player.setHBFilter(0.0);
+				player.start();
+				render(player, 0.4);
+				const float outRms = render(player, 0.5);
+				const float inRms  = 0.5f / std::sqrt(2.0f);
+				return juce::Decibels::gainToDecibels(outRms / inRms);
+			};
+
+			expectLessThan(measureKillDb(60.0, 0), -40.0f);
+			expectLessThan(measureKillDb(1000.0, 1), -40.0f);
+			expectLessThan(measureKillDb(10000.0, 2), -40.0f);
+		}
+
+		beginTest("M1: filter response is consistent across 44.1, 48, and 96 kHz");
+		{
+			auto measureFilterGain = [&](double sr) -> float
+			{
+				DJAudioPlayer player(formats);
+				player.prepareToPlay(kBlock, sr);
+				auto buf = std::make_shared<TrackBuffer>();
+				buf->sampleRate      = sr;
+				buf->lengthInSamples = (int64_t) (sr * 1.5);
+				buf->samples.setSize(2, (int) buf->lengthInSamples);
+				for (int i = 0; i < (int) buf->lengthInSamples; ++i)
+				{
+					const float v = 0.5f * (float) std::sin(juce::MathConstants<double>::twoPi * 2000.0 * i / sr);
+					buf->samples.setSample(0, i, v);
+					buf->samples.setSample(1, i, v);
+				}
+				player.installTrackBuffer(buf, juce::URL("file:///sr_test.wav"));
+				player.setFilter(-10000.0); // LP cutoff ~632 Hz
+				player.start();
+				juce::AudioBuffer<float> tmp(2, kBlock);
+				for (int b = 0; b < (int) (0.4 * sr / kBlock); ++b)
+					player.getNextAudioBlock({ &tmp, 0, kBlock });
+				double sum = 0.0;
+				const int blocks = (int) (0.4 * sr / kBlock);
+				for (int b = 0; b < blocks; ++b)
+				{
+					tmp.clear();
+					player.getNextAudioBlock({ &tmp, 0, kBlock });
+					for (int i = 0; i < kBlock; ++i)
+						sum += std::pow(tmp.getSample(0, i), 2.0);
+				}
+				return (float) std::sqrt(sum / juce::jmax(1, blocks * kBlock));
+			};
+
+			const float g44 = measureFilterGain(44100.0);
+			const float g48 = measureFilterGain(48000.0);
+			const float g96 = measureFilterGain(96000.0);
+			expectWithinAbsoluteError(juce::Decibels::gainToDecibels(g48 / g44), 0.0f, 0.5f);
+			expectWithinAbsoluteError(juce::Decibels::gainToDecibels(g96 / g44), 0.0f, 0.5f);
+		}
+
+		beginTest("H11: two full-scale tracks plus EQ boost never exceed master ceiling");
+		{
+			AudioEngine engine(formats);
+			engine.prepareToPlay(kBlock, kRate);
+			const auto hot = [](double t) { return 0.99f * (float) std::sin(2764.6 * t); };
+			loadSignal(engine.getPlayer(0), 2.0, hot);
+			loadSignal(engine.getPlayer(1), 2.0, hot);
+			engine.getPlayer(0).setHBFilter(2.0);
+			engine.getPlayer(1).setHBFilter(2.0);
+			engine.getPlayer(0).start();
+			engine.getPlayer(1).start();
+
+			juce::AudioBuffer<float> buf(2, kBlock);
+			float maxPeak = 0.0f;
+			for (int b = 0; b < (int) (1.0 * kRate / kBlock); ++b)
+			{
+				buf.clear();
+				engine.getNextAudioBlock({ &buf, 0, kBlock });
+				maxPeak = juce::jmax(maxPeak, buf.getMagnitude(0, 0, kBlock));
+			}
+			expectLessOrEqual(maxPeak, AudioEngine::kMasterCeilingLinear + 0.0001f);
+			expect(engine.isMasterLimiting());
+		}
 	}
 };
 

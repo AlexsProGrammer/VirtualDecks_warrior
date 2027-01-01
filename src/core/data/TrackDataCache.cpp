@@ -91,6 +91,8 @@ TrackData TrackDataCache::load(const juce::String& fileHash)
 			data.loopOutRelative = static_cast<double>(parsed["loopOutRelative"]);
 		if (parsed.hasProperty("loopActive"))
 			data.loopActive = static_cast<bool>(parsed["loopActive"]);
+		if (parsed.hasProperty("trimDb"))
+			data.trimDb = juce::jlimit(-12.0, 12.0, static_cast<double>(parsed["trimDb"]));
 	}
 
 	return data;
@@ -133,6 +135,7 @@ void TrackDataCache::save(const juce::String& fileHash, const TrackData& data)
 	obj->setProperty("loopInRelative", data.loopInRelative);
 	obj->setProperty("loopOutRelative", data.loopOutRelative);
 	obj->setProperty("loopActive", data.loopActive);
+	obj->setProperty("trimDb", data.trimDb);
 
 	juce::var jsonVar(obj);
 	juce::String jsonString = juce::JSON::toString(jsonVar);

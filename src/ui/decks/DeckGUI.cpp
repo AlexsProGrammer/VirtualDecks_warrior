@@ -111,9 +111,9 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	speedSlider.setSkewFactorFromMidPoint(1.0); // 1.0 sits at the visual centre of a 50%–200% range
 	// Transparent track background so the deck panel shows through (no dark pill fill).
 	speedSlider.setColour(juce::Slider::backgroundColourId, juce::Colours::transparentBlack);
-	lowBandFilter.setRange(0.01, 2);
-	midBandFilter.setRange(0.01, 2);
-	highBandFilter.setRange(0.01, 2);
+	lowBandFilter.setRange(0.0, 2.0);
+	midBandFilter.setRange(0.0, 2.0);
+	highBandFilter.setRange(0.0, 2.0);
 	waveformDisplay.setRange(0, 1);
 	zoomedDisplay->setRange(0, 1);
 	jogWheel.setRange(0, 1);
@@ -1529,6 +1529,20 @@ void DeckGUI::filesDropped(const juce::StringArray& files, int x, int y) {
  *
  */
 void DeckGUI::timerCallback() {
+	player->reclaimRetiredBuffers();
+
+	if (player->getLoadingState() == DJAudioPlayer::LoadingState::Loading) {
+		const float prog = (audioEngine != nullptr) ? audioEngine->getLoadProgress(deckIndex) : 0.0f;
+		const int pct = juce::jlimit(0, 100, (int) std::round(prog * 100.0f));
+		loadingLabel.setText("Loading... " + juce::String(pct) + "%", juce::dontSendNotification);
+		loadingLabel.setVisible(true);
+		loadingLabel.toFront(false);
+	}
+	else if (loadFailedUntilMs > 0 && juce::Time::currentTimeMillis() >= loadFailedUntilMs) {
+		loadFailedUntilMs = 0;
+		loadingLabel.setVisible(false);
+	}
+
 	counter++;
 	if (counter % 10 == 0) {
 		flash = !flash;
@@ -1824,6 +1838,7 @@ void DeckGUI::finishLoadDeck() {
 					self->player->setPositionRelative(0.0);
 			}
 
+			self->player->setTrimDb(cached.trimDb);
 			self->updateGridBpmDisplay();
 		});
 	}
@@ -1856,14 +1871,33 @@ void DeckGUI::deckLoadingStateChanged(int deckIdx, DJAudioPlayer::LoadingState n
 	for (auto* cue : cues)
 		cue->setEnabled(! busy);
 
-	loadingLabel.setVisible(busy);
+	if (busy) {
+		loadFailedUntilMs = 0;
+		loadingLabel.setVisible(true);
+		loadingLabel.toFront(false);
+		const float prog = (audioEngine != nullptr) ? audioEngine->getLoadProgress(deckIndex) : 0.0f;
+		const int pct = juce::jlimit(0, 100, (int) std::round(prog * 100.0f));
+		loadingLabel.setText("Loading... " + juce::String(pct) + "%", juce::dontSendNotification);
+	}
+	else if (newState == DJAudioPlayer::LoadingState::Loaded) {
+		loadFailedUntilMs = 0;
+		loadingLabel.setVisible(false);
+	}
+
+	repaint();
+}
+
+void DeckGUI::deckLoadFailed(int deckIdx, const juce::String& fileName) {
+	if (deckIdx != deckIndex)
+		return;
+
+	loadFailedUntilMs = juce::Time::currentTimeMillis() + 5000;
+	const juce::String label = fileName.isNotEmpty()
+		? "Could not load: " + fileName
+		: "Could not load file";
+	loadingLabel.setText(label, juce::dontSendNotification);
+	loadingLabel.setVisible(true);
 	loadingLabel.toFront(false);
-
-	if (newState == DJAudioPlayer::LoadingState::Failed)
-		loadingLabel.setText("Load failed", juce::dontSendNotification);
-	else if (busy)
-		loadingLabel.setText("Loading...", juce::dontSendNotification);
-
 	repaint();
 }
 

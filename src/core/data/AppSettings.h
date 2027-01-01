@@ -88,4 +88,15 @@ namespace AppSettings
 	 * Save the headphone output gain to persisted settings.
 	 */
 	void saveHeadphoneGain(float gain);
+
+	/**
+	 * Load the crossfader curve index (0 = Smooth, 1 = Linear, 2 = Cut).
+	 * Returns 0 if not found or invalid.
+	 */
+	int loadCrossfaderCurve();
+
+	/**
+	 * Save the crossfader curve index (0 = Smooth, 1 = Linear, 2 = Cut).
+	 */
+	void saveCrossfaderCurve(int curveIndex);
 } // namespace AppSettings

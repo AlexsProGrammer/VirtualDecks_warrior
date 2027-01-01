@@ -50,6 +50,16 @@ public:
 		if (input != nullptr) input->getNextAudioBlock(info);
 		else                  info.clearActiveBufferRegion();
 
+		processInPlace(info);
+	}
+
+	/**
+	 * Process the active FX slots in-place on an already-filled buffer region.
+	 * Allows callers that manage their own upstream DSP (EQ / filter) to run
+	 * effects without re-pulling from the upstream AudioSource.
+	 */
+	void processInPlace(const juce::AudioSourceChannelInfo& info) noexcept
+	{
 		// Run slots in fixed order: Pad -> Beat -> Release.
 		// Use a thin AudioBuffer view for the active region.
 		juce::AudioBuffer<float> view (info.buffer->getArrayOfWritePointers(),

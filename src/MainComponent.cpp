@@ -141,9 +141,11 @@ MainComponent::MainComponent()
 	// Load persisted output gains.
 	const float savedMasterGain = AppSettings::loadMasterGain();
 	const float savedHeadphoneGain = AppSettings::loadHeadphoneGain();
+	const int savedCrossfaderCurve = AppSettings::loadCrossfaderCurve();
 	startAtFirstHotCueSetting = AppSettings::loadStartAtFirstHotCue();
 	audioEngine.setMasterOutputGain(savedMasterGain);
 	audioEngine.setHeadphoneOutputGain(savedHeadphoneGain);
+	audioEngine.setCrossfaderCurve((AudioEngine::CrossfaderCurve) savedCrossfaderCurve);
 	deckGUI1.setStartAtFirstHotCue(startAtFirstHotCueSetting);
 	deckGUI2.setStartAtFirstHotCue(startAtFirstHotCueSetting);
 
@@ -813,13 +815,13 @@ void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool 
 				filter2Slider.setValue(filterValue, juce::sendNotification);
 				break;
 			case Midi::MidiActionTarget::Deck1_EqLow:
-				deckGUI1.setFilterValue(0, juce::jlimit(0.01, 2.0, normalized * 2.0));
+				deckGUI1.setFilterValue(0, juce::jlimit(0.0, 2.0, normalized * 2.0));
 				break;
 			case Midi::MidiActionTarget::Deck1_EqMid:
-				deckGUI1.setFilterValue(1, juce::jlimit(0.01, 2.0, normalized * 2.0));
+				deckGUI1.setFilterValue(1, juce::jlimit(0.0, 2.0, normalized * 2.0));
 				break;
 			case Midi::MidiActionTarget::Deck1_EqHigh:
-				deckGUI1.setFilterValue(2, juce::jlimit(0.01, 2.0, normalized * 2.0));
+				deckGUI1.setFilterValue(2, juce::jlimit(0.0, 2.0, normalized * 2.0));
 				break;
 			case Midi::MidiActionTarget::Deck1_JogWheel:
 			{
@@ -856,13 +858,13 @@ void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool 
 					deckGUI1.triggerMaster();
 				break;
 			case Midi::MidiActionTarget::Deck2_EqLow:
-				deckGUI2.setFilterValue(0, juce::jlimit(0.01, 2.0, normalized * 2.0));
+				deckGUI2.setFilterValue(0, juce::jlimit(0.0, 2.0, normalized * 2.0));
 				break;
 			case Midi::MidiActionTarget::Deck2_EqMid:
-				deckGUI2.setFilterValue(1, juce::jlimit(0.01, 2.0, normalized * 2.0));
+				deckGUI2.setFilterValue(1, juce::jlimit(0.0, 2.0, normalized * 2.0));
 				break;
 			case Midi::MidiActionTarget::Deck2_EqHigh:
-				deckGUI2.setFilterValue(2, juce::jlimit(0.01, 2.0, normalized * 2.0));
+				deckGUI2.setFilterValue(2, juce::jlimit(0.0, 2.0, normalized * 2.0));
 				break;
 			case Midi::MidiActionTarget::Deck2_JogWheel:
 			{
@@ -1073,9 +1075,10 @@ void MainComponent::mouseDown(const juce::MouseEvent& event)
 
 void MainComponent::sliderValueChanged(juce::Slider* slider) {
 	if (slider == &crossFader) {
-		const double x = crossFader.getValue();
-		audioEngine.getPlayer(0).setGain(x > 0.0 ? 1.0 - x : 1.0, false);
-		audioEngine.getPlayer(1).setGain(x < 0.0 ? 1.0 + x : 1.0, false);
+		double leftG = 1.0, rightG = 1.0;
+		AudioEngine::computeCrossfaderGains(crossFader.getValue(), audioEngine.getCrossfaderCurve(), leftG, rightG);
+		audioEngine.getPlayer(0).setGain(leftG, false);
+		audioEngine.getPlayer(1).setGain(rightG, false);
 	}
 	else if (slider == &vol1Slider) {
 		audioEngine.getPlayer(0).setGain(slider->getValue());

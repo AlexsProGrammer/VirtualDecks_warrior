@@ -245,6 +245,12 @@ public:
 	/// AudioEngine listener: react to deck load-state transitions.
 	void deckLoadingStateChanged(int deckIdx, DJAudioPlayer::LoadingState newState) override;
 
+	/// AudioEngine listener: keep failure message visible for 5 seconds (M5).
+	void deckLoadFailed(int deckIdx, const juce::String& fileName) override;
+
+	/// Millisecond timestamp until which a load-failure overlay remains visible.
+	juce::int64 loadFailedUntilMs = 0;
+
 	/// Persist hot cue and loop metadata for the currently loaded track.
 	void saveHotCuesToCache();
 

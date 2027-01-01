@@ -2,6 +2,28 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.9] - 2027-01-01
+
+Plan 03 – Audio engine and transport (`H1`, `H6`, `H11`, `M1`, `M2`, `M3`, `M4`, `M5`).
+
+### Added
+- **In-memory playback (H6):** Added `src/core/audio/TrackBuffer.h` for immutable decoded tracks (`std::shared_ptr<const TrackBuffer>`) with a 20-minute cap and streaming fallback for longer files. `AudioEngine::LoadJob` decodes in chunks with cancellation checks and reports progress via `AudioEngine::getLoadProgress()`.
+- **Custom lock-free transport (H1):** Added `src/core/audio/TrackSource.h` replacing `AudioTransportSource` for in-memory playback. Features sample-exact positioning and looping before the resampler, 4 ms start/stop/jump crossfades, 3 ms loop-tail crossfade against pre-loop audio, lock-free buffer handoff with UI-thread retirement, and published atomics for UI getters.
+- **Trim, limiter, and crossfader curves (H11):**
+  - Added per-deck trim gain (−12 to +12 dB) saved in `TrackDataCache` (`trimDb`, defaulting to `0.0` for older cache files).
+  - Added a master `juce::dsp::Limiter` after master volume with a −0.3 dBFS ceiling and safety clamp, plus latched per-deck clip and master limiting indicators.
+  - Added `AudioEngine::CrossfaderCurve` (`Smooth` constant-power, `Linear`, `Cut`) persisted via `AppSettings`.
+- **Engine tests:** Added Plan 03 unit tests in `tests/EngineTests.cpp` covering non-blocking `stop()`, start/stop ordering, sample-exact looping over 1,000 passes, Linkwitz-Riley EQ flatness and full kill, sample-rate-consistent filtering, and master limiter ceiling enforcement.
+
+### Changed
+- **Signal path order:** Reordered `DJAudioPlayer` processing to `TrackSource -> resampling -> trim -> Linkwitz-Riley EQ -> HP/LP filter -> FxChain -> [cue tap] -> fader × crossfader -> [cue mute ramp] -> output`, so FX tails fade under the fader and the headphone tap sits pre-fader.
+- **Non-blocking `Stop` command (H1):** Added `AudioCommand::Tag::Stop` and removed `DJAudioPlayer::renderWithLoop`. `stop()` now queues on the FIFO and returns immediately even when no audio device is running.
+- **Safe command queue (M4):** Moved continuous controls (fader, crossfader, trim, speed, EQ, filter) to atomics with latest-value-wins semantics. `postCommand()` now logs dropped commands on overflow, and `AudioCommandFifo.h` documents that the newly pushed command is dropped when full.
+- **Control smoothing (M3):** Added `juce::SmoothedValue` ramps (~20 ms) for fader, crossfader, trim, master volume, EQ, and filter (with 32-sample sub-block updates), plus a 5 ms ramp on cue mute.
+- **4th-order Linkwitz-Riley EQ (M2):** Replaced shelf/peak IIR filters with Linkwitz-Riley crossovers at 250 Hz and 2.5 kHz with an all-pass aligned low band. Updated EQ knob range to `0.0`–`2.0` (`0.0` = full kill, `1.0` = 0 dB, `2.0` = +6 dB) in `DeckGUI` and `MainComponent`.
+- **Sample-rate tracking (M1):** Added an allocation-free RBJ biquad HP/LP filter and stored EQ/filter targets as atomics so `prepareToPlay()` recalculates all coefficients cleanly for any sample rate.
+- **Load status & progress (M5):** Added generation checking to `AudioEngine::completeLoadFailed()`, a 5-second `"Could not load: <file name>"` overlay via `DeckGUI::deckLoadFailed()`, and percentage progress updates during loading.
+
 ## [0.9.8] - 2027-01-01
 
 Plan 02 – Build, dependencies and tests (`H40`, `M28`, `M29`, `M31`, `M32`).
