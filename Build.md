@@ -23,7 +23,7 @@ This document provides complete instructions for building VirtualDecks (`juceDjA
 
 ## Prerequisites
 
-> **Note:** JUCE, TagLib, and xwax are downloaded automatically during the CMake configuration phase via `FetchContent`. You do **not** need to manually download them.
+> **Note:** JUCE and TagLib are downloaded automatically during the CMake configuration phase via `FetchContent` (or loaded from local offline overrides in `lib/JUCE` and `lib/taglib`). You do **not** need to manually download them. Pass `-DVD_BUILD_TESTS=ON` to build the automated test suite (`ctest --test-dir build --output-on-failure`).
 
 ### Windows
 
@@ -35,7 +35,7 @@ This document provides complete instructions for building VirtualDecks (`juceDjA
    - [Download](https://cmake.org/download/) or install via `winget install cmake`
 
 3. **Git**
-   - Required by CMake to fetch dependencies (JUCE, TagLib, xwax).
+   - Required by CMake to fetch dependencies (JUCE, TagLib).
    - [Download](https://git-scm.com/downloads) or `winget install --id Git.Git -e --source winget`
 
 4. **Ninja** (recommended for faster builds)
@@ -61,11 +61,8 @@ sudo apt install -y libx11-dev libxext-dev libxrandr-dev libfreetype6-dev libgl1
 # Audio stack (ALSA & JACK2)
 sudo apt install -y libasound2-dev libjack-jackd2-dev jackd2 qjackctl
 
-# UI frameworks & Network (Required by JUCE)
-sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libcurl4-openssl-dev
-
-# SDL2 (Required by xwax)
-sudo apt install -y libsdl2-dev
+# UI frameworks (Required by JUCE)
+sudo apt install -y libgtk-3-dev libfontconfig1-dev
 
 # Package tools (for creating DEB/RPM)
 sudo apt install -y ruby ruby-dev build-essential rpm
@@ -93,8 +90,8 @@ sudo dnf install libX11-devel libXext-devel libXrandr-devel mesa-libGL-devel fre
 # Audio stack
 sudo dnf install alsa-lib-devel jackd2 qjackctl jack-audio-connection-kit-devel
 
-# UI frameworks, Network & SDL2
-sudo dnf install gtk3-devel webkit2gtk4.1-devel libcurl-devel SDL2-devel
+# UI frameworks
+sudo dnf install gtk3-devel fontconfig-devel
 
 # Package tools
 sudo dnf install ruby ruby-devel rpm-build
@@ -168,17 +165,17 @@ All release packages are organized in a `package/` folder at the project root:
 ```
 package/
 ├── win/
-│   ├── VirtualDecks-0.9.5-win64-portable/
+│   ├── VirtualDecks-0.9.21-win64-portable/
 │   │   ├── juceDjApp.exe
 │   │   └── assets/
-│   └── VirtualDecks-0.9.5-win64.exe           (NSIS installer)
+│   └── VirtualDecks-0.9.21-win64.exe           (NSIS installer)
 └── linux/
-    ├── VirtualDecks-0.9.5-x86_64/             (AppImage bundle)
-    │   ├── VirtualDecks-0.9.5-x86_64.AppImage
+    ├── VirtualDecks-0.9.21-x86_64/             (AppImage bundle)
+    │   ├── VirtualDecks-0.9.21-x86_64.AppImage
     │   ├── logo.png
     │   └── virtualdecks.desktop
-    ├── virtualdecks_0.9.5_amd64.deb           (Debian package)
-    └── virtualdecks-0.9.5-1.el8.x86_64.rpm    (RPM package)
+    ├── virtualdecks_0.9.21_amd64.deb           (Debian package)
+    └── virtualdecks-0.9.21-1.el8.x86_64.rpm    (RPM package)
 ```
 
 ### Windows Packages
@@ -196,15 +193,15 @@ cmake --build build --config Release
 
 ```powershell
 # Using PowerShell
-mkdir -Force package\win\VirtualDecks-0.9.5-win64-portable
-copy build\juceDjApp_artefacts\Release\VirtualDecks.exe package\win\VirtualDecks-0.9.5-win64-portable\
-xcopy /E /I assets package\win\VirtualDecks-0.9.5-win64-portable\assets
+mkdir -Force package\win\VirtualDecks-0.9.21-win64-portable
+copy build\juceDjApp_artefacts\Release\VirtualDecks.exe package\win\VirtualDecks-0.9.21-win64-portable\
+xcopy /E /I assets package\win\VirtualDecks-0.9.21-win64-portable\assets
 ```
 
 **Step 3: Create ZIP**
 
 ```powershell
-Compress-Archive -Path package\win\VirtualDecks-0.9.5-win64-portable\* -DestinationPath package\win\VirtualDecks-0.9.5-win64-portable.zip
+Compress-Archive -Path package\win\VirtualDecks-0.9.21-win64-portable\* -DestinationPath package\win\VirtualDecks-0.9.21-win64-portable.zip
 ```
 
 ---
@@ -237,10 +234,10 @@ cpack -G NSIS
 Move the installer to the package folder:
 
 ```powershell
-move VirtualDecks-0.9.5-win64.exe ..\package\win\
+move VirtualDecks-0.9.21-win64.exe ..\package\win\
 ```
 
-Output: `package/win/VirtualDecks-0.9.5-win64.exe`
+Output: `package/win/VirtualDecks-0.9.21-win64.exe`
 
 **Step 4: (Optional) Manual NSIS Script**
 
@@ -249,7 +246,7 @@ Create `installer.nsi` in your project root:
 ```nsis
 ; VirtualDecks NSIS Installer
 Name "VirtualDecks"
-OutFile "VirtualDecks-Setup-0.9.5.exe"
+OutFile "VirtualDecks-Setup-0.9.21.exe"
 InstallDir "$PROGRAMFILES64\VirtualDecks"
 
 ; Installer pages
@@ -286,7 +283,7 @@ Compile with:
 
 ```bash
 makensis installer.nsi
-move VirtualDecks-Setup-0.9.5.exe package\win\
+move VirtualDecks-Setup-0.9.21.exe package\win\
 ```
 
 ---
@@ -309,7 +306,7 @@ cmake --build build -- -j$(nproc)
 mkdir -p package/linux/AppDir/usr/bin
 mkdir -p package/linux/AppDir/usr/share/applications
 mkdir -p package/linux/AppDir/usr/share/icons/hicolor/256x256/apps
-mkdir -p package/linux/VirtualDecks-0.9.5-x86_64
+mkdir -p package/linux/VirtualDecks-0.9.21-x86_64
 
 # Copy executable (Check exact path depending on Ninja/Make)
 cp build/juceDjApp_artefacts/Release/VirtualDecks package/linux/AppDir/usr/bin/
@@ -345,13 +342,13 @@ mv linuxdeploy-x86_64.AppImage package/linux/tools/
 
 ```bash
 # Move AppImage and supporting files to release package folder
-mv VirtualDecks-x86_64.AppImage package/linux/VirtualDecks-0.9.5-x86_64/
-cp assets/logo.png package/linux/VirtualDecks-0.9.5-x86_64/virtualdecks.png
-cp package/linux/AppDir/usr/share/applications/virtualdecks.desktop package/linux/VirtualDecks-0.9.5-x86_64/
+mv VirtualDecks-x86_64.AppImage package/linux/VirtualDecks-0.9.21-x86_64/
+cp assets/logo.png package/linux/VirtualDecks-0.9.21-x86_64/virtualdecks.png
+cp package/linux/AppDir/usr/share/applications/virtualdecks.desktop package/linux/VirtualDecks-0.9.21-x86_64/
 
 # Zip the AppImage release folder
 cd package/linux
-zip -r VirtualDecks-0.9.5-x86_64-AppImage.zip VirtualDecks-0.9.5-x86_64
+zip -r VirtualDecks-0.9.21-x86_64-AppImage.zip VirtualDecks-0.9.21-x86_64
 ```
 
 ---
@@ -373,7 +370,7 @@ cp assets/logo.png /tmp/virtualdecks-deb-stage/usr/share/icons/virtualdecks.png
 mkdir -p package/linux
 fpm -s dir -t deb \
   -n virtualdecks \
-  -v 0.9.5 \
+  -v 0.9.21 \
   --architecture amd64 \
   --description "VirtualDecks DJ Application" \
   --url "[https://github.com/AlexsdeG/virtualdecks_warrior](https://github.com/AlexsdeG/virtualdecks_warrior)" \
@@ -383,7 +380,7 @@ fpm -s dir -t deb \
   usr/share/applications/virtualdecks.desktop \
   usr/share/icons/virtualdecks.png
 
-mv virtualdecks_0.9.5_amd64.deb package/linux/
+mv virtualdecks_0.9.21_amd64.deb package/linux/
 rm -rf /tmp/virtualdecks-deb-stage
 ```
 
@@ -406,7 +403,7 @@ cp assets/logo.png /tmp/virtualdecks-rpm-stage/usr/share/icons/virtualdecks.png
 mkdir -p package/linux
 fpm -s dir -t rpm \
   -n virtualdecks \
-  -v 0.9.5 \
+  -v 0.9.21 \
   --architecture x86_64 \
   --description "VirtualDecks DJ Application" \
   --url "[https://github.com/AlexsdeG/virtualdecks_warrior](https://github.com/AlexsdeG/virtualdecks_warrior)" \
@@ -416,7 +413,7 @@ fpm -s dir -t rpm \
   usr/share/applications/virtualdecks.desktop \
   usr/share/icons/virtualdecks.png
 
-mv virtualdecks-0.9.5-1.x86_64.rpm package/linux/
+mv virtualdecks-0.9.21-1.x86_64.rpm package/linux/
 rm -rf /tmp/virtualdecks-rpm-stage
 ```
 
@@ -428,6 +425,6 @@ rm -rf /tmp/virtualdecks-rpm-stage
 |-------|----------|
 | FetchContent fails to download JUCE | Ensure Git is installed and accessible in your command prompt/terminal. |
 | Missing libraries on Linux | Run `ldd build/juceDjApp_artefacts/juceDjApp` and install missing `-dev` packages. |
-| Webkit2Gtk missing (Linux) | Ensure `libwebkit2gtk-4.1-dev` (Ubuntu) or `webkit2gtk4.1-devel` (Fedora) is installed. |
-| xwax/SDL compilation errors | Ensure `libsdl2-dev` is installed. Check `CMakeLists.txt` fallback logic. |
+| JACK not found (Linux) | Install `libjack-jackd2-dev` (Ubuntu/Debian) or `pipewire-jack-audio-connection-kit-devel` (Fedora) to enable PipeWire/JACK headphone sink enumeration. |
+| Offline builds | Place source trees in `lib/JUCE` and `lib/taglib` to bypass `FetchContent` downloads. |
 | fpm not found on Linux | Run `gem install --user-install fpm` and ensure your `~/.local/share/gem/ruby/.../bin` is in `PATH`. |

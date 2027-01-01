@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(juceDjApp VERSION 0.9.20 LANGUAGES C CXX)
+project(juceDjApp VERSION 0.9.21 LANGUAGES C CXX)
 
 # Use modern C++ by default
 set(CMAKE_CXX_STANDARD 17)
@@ -65,7 +65,7 @@ juce_add_gui_app(juceDjApp
     COMPANY_COPYRIGHT "Copyright (c) 2025 Pro-Grammer"
     COMPANY_WEBSITE "https://pro-grammer.de"
     COMPANY_EMAIL "info@pro-grammer.de"
-    VERSION "0.9.20"
+    VERSION "${PROJECT_VERSION}"
     ICON_BIG "${CMAKE_SOURCE_DIR}/assets/logo.png")
 
 # Generate the JUCE aggregated header for the top-level app target so
@@ -73,14 +73,14 @@ juce_add_gui_app(juceDjApp
 juce_generate_juce_header(juceDjApp)
 
 # Bundle project assets into JUCE BinaryData and expose to the app target
-set(LoopStationBinaryData_SOURCES)
+set(VirtualDecksBinaryData_SOURCES)
 
 # Image / data assets
 foreach(_asset IN ITEMS
     logo.png
 )
     if(EXISTS "${CMAKE_SOURCE_DIR}/assets/${_asset}")
-        list(APPEND LoopStationBinaryData_SOURCES "${CMAKE_SOURCE_DIR}/assets/${_asset}")
+        list(APPEND VirtualDecksBinaryData_SOURCES "${CMAKE_SOURCE_DIR}/assets/${_asset}")
     endif()
 endforeach()
 
@@ -115,14 +115,14 @@ foreach(_svg IN ITEMS
     iconChainClosed.svg
 )
     if(EXISTS "${CMAKE_SOURCE_DIR}/assets/${_svg}")
-        list(APPEND LoopStationBinaryData_SOURCES "${CMAKE_SOURCE_DIR}/assets/${_svg}")
+        list(APPEND VirtualDecksBinaryData_SOURCES "${CMAKE_SOURCE_DIR}/assets/${_svg}")
     endif()
 endforeach()
 
-if(LoopStationBinaryData_SOURCES)
-    juce_add_binary_data(LoopStationBinaryData SOURCES ${LoopStationBinaryData_SOURCES})
-    target_link_libraries(juceDjApp PRIVATE LoopStationBinaryData)
-    target_include_directories(juceDjApp PRIVATE "${CMAKE_BINARY_DIR}/LoopStationBinaryData_artefacts/JuceLibraryCode")
+if(VirtualDecksBinaryData_SOURCES)
+    juce_add_binary_data(VirtualDecksBinaryData SOURCES ${VirtualDecksBinaryData_SOURCES})
+    target_link_libraries(juceDjApp PRIVATE VirtualDecksBinaryData)
+    target_include_directories(juceDjApp PRIVATE "${CMAKE_BINARY_DIR}/VirtualDecksBinaryData_artefacts/JuceLibraryCode")
 endif()
 
 # We want all source code in the src directory
@@ -189,7 +189,7 @@ if(WIN32)
     # Windows NSIS installer configuration
     set(CPACK_GENERATOR "NSIS")
     set(CPACK_PACKAGE_NAME "VirtualDecks")
-    set(CPACK_PACKAGE_VERSION "0.9.20")
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
     set(CPACK_PACKAGE_VENDOR "Pro-Grammer")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "VirtualDecks - Cross-platform DJ application")
     set(CPACK_PACKAGE_INSTALL_DIRECTORY "VirtualDecks")

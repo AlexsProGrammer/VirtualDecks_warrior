@@ -505,8 +505,6 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
 		case AudioCommand::Tag::SetHBFilter:
 			eqHighTarget.store(cmd.doublePayload, std::memory_order_release);
 			break;
-		case AudioCommand::Tag::BeatJump:
-			break;
 		case AudioCommand::Tag::FxSelect:
 		{
 			const int packed = cmd.intPayload;

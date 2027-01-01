@@ -1,147 +1,66 @@
-# DJDecks - General Project Instructions
+# VirtualDecks - Project Instructions
 
-> These instructions define the project context, architecture, and rules for any AI assistant working on this codebase. The AI should read the relevant source files to gather specifics - these instructions tell it **where to look** and **what rules to follow**, not duplicate the code.
+> These instructions define the project context, architecture, and rules for AI assistants working on this codebase. Always read the relevant source files before editing.
 
 ---
 
 ## Project Overview
 
-**DJDecks** is a desktop DJ audio player application built with **C++17** and the **JUCE framework**. It provides dual-deck mixing with waveform visualization, audio filtering (low/mid/high band EQ, high-pass/low-pass), speed/BPM control, cue points, crossfading, and a persistent track library with folder management.
+**VirtualDecks** is a cross-platform desktop DJ application built with **C++17**, **JUCE**, and **CMake 3.25+**.
 
-- **Build system**: CMake (minimum 3.25) with `FetchContent` for dependencies
+- **Build system**: Root `CMakeLists.txt` (CMake 3.25+, `FetchContent` for dependencies, optional offline overrides in `lib/JUCE` and `lib/taglib`)
 - **C++ standard**: C++17 (`CMAKE_CXX_STANDARD 17`)
-- **Primary framework**: JUCE (fetched from `juce-framework/JUCE` master)
-- **Additional libraries**: TagLib (audio metadata), xwax (vinyl emulation)
-- **Target platforms**: Linux (primary), Windows, macOS, Android/iOS (theoretical)
-- **Binary assets**: SVG icons and PNG logo bundled via `juce_add_binary_data` → accessible through `BinaryData::` namespace
+- **Dependencies**: JUCE (audio/UI), TagLib (audio metadata). *Note: xwax is not used.*
+- **Binary assets**: SVG icons and PNG logo bundled via `juce_add_binary_data(VirtualDecksBinaryData ...)` → `BinaryData::` namespace
+- **Tests**: Enabled with `-DVD_BUILD_TESTS=ON` (CTest target under `tests/`)
+- **Version**: Defined once in `CMakeLists.txt` via `project(juceDjApp VERSION ...)` and reused via `${PROJECT_VERSION}`
 
 ---
 
 ## Source Architecture
 
-All application source code lives in `src/`. Before modifying any file, **always read it first** to understand the current implementation.
+All application source code lives in `src/`. See `ARCHITECTURE.md` for the full signal path and threading rules.
 
-### Class Hierarchy & Relationships
-
-```
-Main.cpp
- └─ OtoDecksApplication (juce::JUCEApplication)
-     └─ MainWindow (juce::DocumentWindow)
-         └─ MainComponent (juce::AudioAppComponent)
-              ├─ DJAudioPlayer × 2      - Audio engine (AudioSource chain)
-              ├─ DeckGUI × 2            - Per-deck controls & visuals
-              │    ├─ WaveformDisplay    - Full waveform + playhead
-              │    ├─ JogWheel           - Circular jog display (inherits ZoomedWaveform)
-              │    └─ Cue buttons × 6   - Dynamic cue point system
-              ├─ ZoomedWaveform × 2     - Top-level zoomed waveform bands
-              ├─ Library                 - Folder/playlist manager with XML persistence
-              │    └─ PlaylistComponent  - Track list within a folder
-              ├─ MixerAudioSource       - Mixes both players
-              └─ CrossFader slider      - Cross-fade between decks
-```
-
-### Inheritance Chain (Waveform)
-
-```
-juce::Slider → WaveformDisplay → ZoomedWaveform → JogWheel
-```
-
-`WaveformDisplay` extends `juce::Slider` (for drag-based position control). `ZoomedWaveform` and `JogWheel` override paint/mouse behavior. Protected members in `WaveformDisplay` are shared down the hierarchy.
-
-### Audio Signal Chain (per DJAudioPlayer)
-
-```
-AudioFormatReaderSource → AudioTransportSource → ResamplingAudioSource
-  → IIRFilter (Low Band) → IIRFilter (Mid Band) → IIRFilter (High Band)
-  → IIRFilter (High Pass) → IIRFilter (Low Pass) → [output to MixerAudioSource]
-```
-
-### Data Persistence
-
-The `Library` class persists track folders to `~/.otodecks/Resource.xml` using `juce::ValueTree` serialization. The file is read in the constructor and written in the destructor.
+| Area | Directory | Key Files |
+|---|---|---|
+| Entry & root UI | `src/` | `Main.cpp`, `MainComponent.{h,cpp}` |
+| Audio engine | `src/core/audio/` | `AudioEngine.{h,cpp}`, `DJAudioPlayer.{h,cpp}`, `TrackBuffer.h`, `TrackSource.h`, `KeyLock.h` |
+| Shared control layer | `src/core/control/` | `Actions.h`, `ActionDispatcher.{h,cpp}`, `DeckController.{h,cpp}`, `DeckState.h`, `KeyboardController.{h,cpp}` |
+| Effects engine | `src/core/effects/` | `FxChain.h`, `FxFactory.{h,cpp}`, `FxIds.h`, `FxParameter.h`, `FxProcessor.h`, `FxProcessors.h`, `FxSettings.{h,cpp}`, `AudioCommandFifo.h` |
+| Analysis | `src/core/analysis/` | `BeatGrid.h`, `BeatMath.h`, `BeatSyncManager.{h,cpp}`, `BpmAnalysisManager.{h,cpp}`, `BpmDetector.{h,cpp}`, `WaveformBandAnalyzer.{h,cpp}` |
+| Persistence & jobs | `src/core/data/` | `Library.{h,cpp}`, `Track.h`, `TrackDataCache.{h,cpp}`, `AppSettings.{h,cpp}`, `MidiMappings.{h,cpp}`, `BackgroundJobs.{h,cpp}`, `FileHasher.{h,cpp}`, `SafeFileWriter.{h,cpp}` |
+| MIDI | `src/core/midi/` | `MidiMapper.{h,cpp}` |
+| Deck UI | `src/ui/decks/` | `DeckGUI.{h,cpp}`, `DeckLibrarySidebar.{h,cpp}`, `DeckQueue.{h,cpp}` |
+| Waveforms | `src/ui/waveforms/` | `WaveformDisplay.{h,cpp}`, `ZoomedWaveform.{h,cpp}`, `JogWheel.{h,cpp}` |
+| Settings & modals | `src/ui/settings/` | `SettingsPanel.{h,cpp}`, `FxParameterModal.{h,cpp}`, `KeyboardMappingsPanel.{h,cpp}`, `MidiMappingsPanel.{h,cpp}`, `CustomLookAndFeel.{h,cpp}` |
+| Legacy library view | `src/ui/library/` | `PlaylistComponent.{h,cpp}` |
+| Utilities | `src/utilities/` | `CueAudioCallback.{h,cpp}`, `IconTabButton.h`, `UIConstants.h` |
 
 ---
 
-## Key Data Structures
-
-- **`track` struct** (`src/Track.h`): POD-like struct with `title`, `lengthInSeconds`, `url`, `identity` fields. Contains a static `getLengthString()` utility.
-- **`Library::trackFolders`**: `std::vector<std::pair<juce::String, std::vector<track>>>` - folders of tracks.
-- **`DeckGUI::cueTargets`**: `std::map<juce::TextButton*, std::pair<double, float>>` - cue point positions + color hue.
-
----
-
-## File-by-File Reference
-
-When you need context on a component, read the corresponding files:
-
-| Concern | Header | Implementation |
-|---------|--------|----------------|
-| App entry point | - | `src/Main.cpp` |
-| Root component, mixing, crossfade | `src/MainComponent.h` | `src/MainComponent.cpp` |
-| Per-deck UI (buttons, sliders, cues) | `src/DeckGUI.h` | `src/DeckGUI.cpp` |
-| Audio engine (playback, filters, gain) | `src/DJAudioPlayer.h` | `src/DJAudioPlayer.cpp` |
-| Full waveform display | `src/WaveformDisplay.h` | `src/WaveformDisplay.cpp` |
-| Zoomed waveform strip | `src/ZoomedWaveform.h` | `src/ZoomedWaveform.cpp` |
-| Jog wheel display | `src/JogWheel.h` | `src/JogWheel.cpp` |
-| Track library & folders | `src/Library.h` | `src/Library.cpp` |
-| Playlist within folder | `src/PlaylistComponent.h` | `src/PlaylistComponent.cpp` |
-| Track data model | `src/Track.h` | - (header-only) |
-| Custom slider/table rendering | `src/CustomLookAndFeel.h` | `src/CustomLookAndFeel.cpp` |
-| Build config | `CMakeLists.txt` | `src/CMakeLists.txt` |
-
----
-
-## Build & Run
+## Build & Test Commands
 
 ```bash
-# Configure (from project root)
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+# Configure with tests enabled
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVD_BUILD_TESTS=ON
 
 # Build
 cmake --build build
 
-# Run
-./build/juceDjApp_artefacts/Debug/juceDjApp
+# Run tests
+ctest --test-dir build --output-on-failure
 ```
 
-The build fetches JUCE, TagLib, and xwax via `FetchContent`. First build will be slow.
+The root `CMakeLists.txt` collects sources via `file(GLOB_RECURSE SourceFiles ...)`. Do not add per-subdirectory `CMakeLists.txt` files under `src/`.
 
 ---
 
 ## Rules for AI Assistants
 
-### Before Writing Any Code
-
-1. **Read the relevant source files first.** Never guess at implementation details - the file reference table above tells you exactly where to look.
-2. **Understand the inheritance chain** before modifying waveform-related classes. Changes to `WaveformDisplay` protected members affect `ZoomedWaveform` and `JogWheel`.
-3. **Check the audio signal chain order** before modifying `DJAudioPlayer`. The IIR filter chain order matters.
-
-### Code Style & Conventions
-
-4. Use **tab indentation** (the codebase uses tabs, not spaces).
-5. Use `juce::` **explicit namespace prefix** everywhere - never use `using namespace juce`.
-6. Use `#pragma once` for header guards (no `#ifndef` guards).
-7. Include `<JuceHeader.h>` as the first include in every file.
-8. Use **Doxygen-style `/** */` block comments** for all class and method documentation.
-9. Use `/// Single-line doc comments` for member variable documentation.
-10. Follow the existing **listener pattern**: components add listeners in constructors, implement callbacks (e.g., `buttonClicked`, `sliderValueChanged`).
-11. Use `JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ClassName)` at the end of every class.
-12. Prefer `juce::String` over `std::string` for UI-facing strings.
-13. Use **brace-initialization** for member variables where possible (e.g., `juce::Slider volSlider{ ... }`).
-
-### JUCE-Specific Rules
-
-14. **Never call `delete` on JUCE components** that are managed by `std::unique_ptr` or parent ownership. Use `reset()` or let RAII handle it.
-15. New UI components must implement `paint()` and `resized()` and be added via `addAndMakeVisible()`.
-16. Timer-based components must call `stopTimer()` in the destructor.
-17. Binary assets (images, SVGs) are accessed via the `BinaryData::` namespace - check `assets/` for available files.
-18. Use `juce::Colour::fromRGBA()` or named `juce::Colours::` for color values. The dark theme uses `RGBA(25, 25, 25, 255)` as the primary background and `RGBA(50, 50, 50, 255)` as the secondary.
-19. Deck 1 uses `juce::Colours::aqua` as its theme color. Deck 2 uses `juce::Colours::hotpink`.
-
-### Architecture Rules
-
-20. **All audio processing stays in `DJAudioPlayer`** - DeckGUI delegates to the player, never processes audio directly.
-21. **DeckGUI communicates with Library by pointer reference** - do not create new coupling patterns.
-22. **Do not add new global state.** Each deck is independent; shared state goes through `MainComponent`.
-23. When adding a new source file, add it to the `SOURCE_FILES` list in `src/CMakeLists.txt`.
-24. New binary assets go in `assets/` and must be registered in both `CMakeLists.txt` and `src/CMakeLists.txt` binary data sections.
+1. **Read the relevant source files first.**
+2. **Nothing slow on the audio thread:** no memory allocation, mutex locks, file I/O, or `DBG` inside `getNextAudioBlock`.
+3. **Never block the UI thread** with disk I/O, decoding, hashing, or waiting on threads.
+4. **Use the shared action layer** (`ActionDispatcher` / `DeckController`) for mouse, keyboard, and MIDI behavior.
+5. **Keep `~/.otodecks/` backwards compatible:** provide defaults for newly added XML/JSON attributes and write through `SafeFileWriter`.
+6. **Add/update tests in `tests/`** when changing engine, control, analysis, or persistence logic.
+7. **Follow repo formatting** (`.clang-format` and `.editorconfig`) and keep changes focused.

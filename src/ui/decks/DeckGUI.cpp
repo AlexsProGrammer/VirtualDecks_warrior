@@ -1765,7 +1765,6 @@ bool DeckGUI::isInterestedInFileDrag(const juce::StringArray& files) {
  *
  */
 void DeckGUI::filesDropped(const juce::StringArray& files, int x, int y) {
-	DBG("DeckGUI::filesDropped");
 	if (files.size() == 1 && x < getWidth() && y < getHeight()) {
 		juce::File file = juce::File{ files[0] };
 		// Hash on a worker thread to avoid blocking the message thread on disk I/O.

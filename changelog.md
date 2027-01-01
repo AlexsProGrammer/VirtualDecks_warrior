@@ -2,6 +2,38 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.21] - 2027-01-01
+
+Plan 15 – Cleanup and docs (`M33`).
+
+### Added
+- **Architecture documentation (`ARCHITECTURE.md`):**
+  - Added concise overview of the signal path, threading model, cross-thread communication, engineering rules, and `~/.otodecks/` data layout.
+- **Formatting configuration (`.clang-format`, `.editorconfig`):**
+  - Added repo-wide C++17 formatting rules and editor defaults (4-space indentation, LF line endings, UTF-8).
+
+### Changed
+- **Unified version number (`CMakeLists.txt`):**
+  - Bumped project version from `0.9.20` to `0.9.21`.
+  - Replaced hardcoded version strings in `juce_add_gui_app` and `CPACK_PACKAGE_VERSION` with `${PROJECT_VERSION}`.
+  - Renamed binary data target from `LoopStationBinaryData` to `VirtualDecksBinaryData`.
+- **Documentation (`README.md`, `Build.md`, `.github/copilot-instructions.md`, `audit.md`):**
+  - Rewrote `README.md` to reflect the real 0.9.21 feature set (16 active FX, Key Lock, `±6/±10/±16/±50%` tempo ranges, `Smooth`/`Linear`/`Cut` crossfader curves, real-time-safe audio thread, no xwax) and added sections for supported file formats, recommended audio setup, MIDI guide, and data storage/backup.
+  - Updated `Build.md` to `0.9.21`, removed obsolete SDL2/xwax/WebKit/curl instructions, and documented `-DVD_BUILD_TESTS=ON` and offline `lib/` overrides.
+  - Updated `.github/copilot-instructions.md` to match the current `src/core/`, `src/ui/`, `src/utilities/`, and `tests/` layout.
+  - Added a status summary note at the top of `audit.md`.
+
+### Removed
+- **Dead files and unused build scripts:**
+  - Deleted 14 unused subdirectory `CMakeLists.txt` files under `src/` (the root `CMakeLists.txt` globs all sources directly).
+  - Deleted unused `src/ui/settings/BeatGridConfig.{h,cpp}`, `platforms/linux/JUCELoopStation.desktop`, `OtoDecks.jucer`, `lib/.DS_Store`, `.gitmodules`, `IMPLEMENTATION.md`, and root `launch.json`/`tasks.json`.
+- **Dead code & noisy logging:**
+  - Removed the unused `AudioCommand::Tag::BeatJump` enum entry and empty `applyCommand` branch (`src/core/effects/AudioCommandFifo.h`, `src/core/audio/DJAudioPlayer.cpp`).
+  - Removed noisy `DBG()` calls from `DeckGUI::filesDropped()` and `MainComponent::resized()`.
+
+### Pending
+- Splitting `Library` from `PlaylistComponent` (Plan 15, step 1), decomposing `DeckGUI.cpp` into sub-panels (step 2), and running a bulk `clang-format` commit (step 7) are deferred until a JUCE build environment is available to verify compilation.
+
 ## [0.9.20] - 2027-01-01
 
 Plan 14 – Effects (`H12`, `H13`, `H14`, `H15`, `H16`, `M8`, `M27`).

@@ -2,6 +2,8 @@
 
 Version 0.9.6, commit `71f717d`, audited 1 January 2027.
 
+> **Status update (0.9.21, 1 January 2027):** Plans 01–08 and 10–14 are implemented in code (runtime `ctest` and manual hardware/audio verification remain pending in a JUCE build environment). Plan 09 (Sync, quantize and loops: `H9`, `H21`, `H22`, `M6`) is partially started. Plan 15 (Cleanup and docs: `M33`) has completed dead-code removal, unified versioning, `README.md`, `Build.md`, `ARCHITECTURE.md`, `.github/copilot-instructions.md`, `.clang-format`, `.editorconfig`, and `changelog.md`; the `LibraryModel`/`PlaylistComponent` split, `DeckGUI` decomposition, and bulk formatting pass remain pending a JUCE build environment.
+
 The base is solid: the structure is clear, the UI and audio threads are mostly kept apart, and loading, hashing and analysis run in the background. But several core functions do not do what the interface shows, and some can hurt you in the middle of a set.
 
 | Severity | Count | Meaning |

@@ -54,9 +54,6 @@ struct AudioCommand
 		SetMBFilter,          // doublePayload = gain
 		SetHBFilter,          // doublePayload = gain
 
-		// Beat ops
-		BeatJump,             // intPayload    = beats
-
 		// FX engine (see FxChain / FxProcessor for semantics)
 		// Encoding: intPayload = (categoryIndex * 1000) + FxId (or index for legacy FxSelect).
 		FxSelect,             // intPayload  = cat*1000 + fxId

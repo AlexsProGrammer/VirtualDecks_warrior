@@ -1,13 +1,13 @@
 <div align="center">
 
-<img src="assets/logo.png" width="120" alt="OtoDecks Logo" />
+<img src="assets/logo.png" width="120" alt="VirtualDecks Logo" />
 
 # VirtualDecks
 
-**Professional dual-deck DJ application built with C++17 and the JUCE framework.**
+**Cross-platform dual-deck DJ application built with C++17 and the JUCE framework.**
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.9.8-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.9.21-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square&logo=c%2B%2B&logoColor=white" alt="C++17" />
   <img src="https://img.shields.io/static/v1?style=flat-square&message=JUCE&color=222222&logo=JUCE&logoColor=8DC63F&label=" alt="JUCE" />
   <img src="https://img.shields.io/badge/build-CMake%203.25%2B-064F8C?style=flat-square&logo=cmake&logoColor=white" alt="CMake" />
@@ -41,18 +41,22 @@
   - [Waveform Visualization](#waveform-visualization)
   - [Track Library](#track-library)
   - [Deck Queue](#deck-queue)
+- [Supported File Formats](#supported-file-formats)
+- [Recommended Audio Setup](#recommended-audio-setup)
+- [Data Storage & Backup](#data-storage--backup)
 - [Architecture](#architecture)
 - [Project Structure](#project-structure)
 - [Building](#building)
+- [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Acknowledgments](#acknowledgments)
 
 ---
 
 ## Overview
 
-OtoDecks is a feature-complete desktop DJ application providing two fully independent playback decks with professional-grade mixing capabilities. Built entirely in C++17 using the JUCE audio framework, it is driven by CMake for cross-platform builds.
+VirtualDecks is a desktop DJ application providing two independent playback decks for live mixing. Built entirely in C++17 using the JUCE audio framework and CMake, it targets Linux, Windows, and macOS as a single native binary.
 
-The application targets DJs and music enthusiasts who want a performable, hardware-free mixing environment with real-time DSP, beat-aware looping, quantized triggering, a 16-effect FX engine, and automatic BPM analysis - all in a single native binary.
+It combines an in-memory real-time playback engine, sample-accurate loops, headphone pre-listening, a shared action layer for mouse/keyboard/MIDI control, a 16-effect FX engine with smooth tails, automatic BPM and beat-grid analysis, and a persistent track library with safe loading guards.
 
 ---
 
@@ -63,38 +67,36 @@ The application targets DJs and music enthusiasts who want a performable, hardwa
 Each deck runs an independent `DJAudioPlayer` with the following signal chain:
 
 ```
-AudioFormatReaderSource
-  → AudioTransportSource
-  → ResamplingAudioSource      (pitch-preserving speed control)
-  → IIR Low Band filter
-  → IIR Mid Band filter
-  → IIR High Band filter
-  → IIR High Pass filter
-  → IIR Low Pass filter
-  → FxChain (3-slot effects)
-  → MixerAudioSource
+TrackBuffer (in-memory decoded audio)
+  → TrackSource (resampling, sample-accurate loops, scratching)
+  → KeyLockProcessor (optional pitch-preserving tempo shift)
+  → 3-band EQ (Low / Mid / High)
+  → Filter (HP / LP sweep)
+  → FxChain (Pad → Beat → Release, shared 8 s history ring buffer)
+  → Volume & Crossfade gain → Master output / Headphone cue tap
 ```
 
-- **Off-thread track loading** - file I/O and format decoding run on a background thread pool; the UI never blocks on disk reads
-- **Lock-free UI→audio command FIFO** - 256-slot single-producer/single-consumer ring buffer (`AudioCommandFifo`) bridges slider/button events to the audio thread with zero locking
-- **5-band EQ** - independent low, mid, high band IIR shelves plus a combined high-pass/low-pass sweep filter (-20 000 to +20 000 Hz sweep range)
-- **Per-deck gain** - separate volume and crossfade gain paths
-- **Speed control** - resampling ratio 0.8–1.2× with live BPM readout
-- **Headphone cue routing** - `setCueDeck()` taps a deck's processed output into a ring buffer for independent headphone monitoring without affecting the master mix
-- **RMS metering** - per-deck level feeds the UI volume meter
-- **Crossfader** - master cross-fade slider with configurable gain curves
+- **In-memory playback** – tracks are decoded off the UI and audio threads into `TrackBuffer` for dropout-free playback, instant seeks, and exact loops
+- **Real-time safe audio thread** – no heap allocations, locks, file I/O, or logging in `getNextAudioBlock`
+- **Lock-free UI→audio command FIFO** – 256-slot single-producer/single-consumer ring buffer (`AudioCommandFifo`) bridges UI events to the audio thread
+- **3-band EQ + HP/LP filter** – smoothed per-band gain and logarithmic filter sweep
+- **Tempo & key lock** – selectable tempo ranges (`±6%`, `±10%`, `±16%`, `±50%`; underlying playback speed `0.5–2.0×`), `0.01%` Shift-drag fine mode, `±2%` momentary nudge, optional pitch-preserving **Key Lock** (`KEY` / `KEY ON`), and configurable fader direction
+- **Headphone cue routing** – taps a deck's output into a ring buffer for independent pre-listening without muting the deck on the master mix
+- **Crossfader** – selectable `Smooth`, `Linear`, and `Cut` curves
+- **RMS metering** – per-deck level feeds the UI volume meter
 
 ### MIDI Control
 
-Fully MIDI-mappable controls for all performance actions. The MIDI input mapping lets you assign hardware buttons, knobs, and faders to playback, loop, cue, FX, and transport controls. MIDI output routing sends deck state and beat sync status back to external devices for visual feedback and linked controller displays.
+Hardware controllers can be mapped under **Settings → MIDI** (saved to `~/.otodecks/MidiMappings.xml`). Both MIDI input and LED/feedback output are supported, routed through the same shared action layer (`ActionDispatcher` / `DeckController`) as mouse and keyboard controls.
 
-- MIDI input mapping for decks, loop functions, hot cues, transport, speed, and FX controls
-- MIDI output feeds device LEDs and sync indicators with live playhead and deck state
-- Custom mapping support lets you remap controls without rebuilding the app
+1. Open **Settings → MIDI** and select your MIDI input (and optional output) device.
+2. Click a control row to enter learn mode, then press the button or move the knob/fader on your controller.
+3. Mappings are persisted automatically to `~/.otodecks/MidiMappings.xml`.
+4. To reset or transfer mappings, back up or edit that XML file while VirtualDecks is closed.
 
 ### Effects (FX Chain)
 
-Each deck carries a **3-slot ordered effects engine** (`FxChain`): Pad → Beat → Release. All 16 active effect processors are pre-allocated before audio starts; the audio thread never allocates memory.
+Each deck carries a **3-slot ordered effects engine** (`FxChain`): Pad → Beat → Release. All **16 active effect processors** are pre-allocated before audio starts; 9 unimplemented stub IDs are hidden from the UI while remaining valid for saved settings.
 
 | Category | Effects |
 |---|---|
@@ -102,208 +104,187 @@ Each deck carries a **3-slot ordered effects engine** (`FxChain`): Pad → Beat 
 | **Beat FX** (7) | Delay, Echo, Reverb, Filter, Flanger, Phaser, Roll |
 | **Release FX** (3) | VinylBrake, RecordEcho, BackSpin |
 
-- **Pad FX** - momentary (hold to engage, release to disengage)
-- **Beat FX** - latched (click to toggle on/off)
-- **Release FX** - momentary, triggered on button release
-- **BPM sync** - all time-based effects receive live BPM for beat-accurate timing
-- **Per-effect parameter modal** - right-click any effect tile to open an editor with sliders for every effect parameter, bypass toggle, and reset-to-defaults
+- **Pad FX** – momentary (hold to engage, release to disengage)
+- **Beat FX** – latched (click to toggle on/off) with 20 ms crossfade when switching engaged effects
+- **Release FX** – momentary, reading from the shared 8-second history ring buffer
+- **Clean transitions & tails** – 7 ms ramp-in/ramp-out for non-tail effects; Echo, Delay, RecordEcho, and Reverb decay naturally after release
+- **BPM sync** – time-based effects track live effective BPM
+- **Per-effect parameter modal** – right-click any effect tile to adjust formatted parameters, double-click to reset, and auto-save changes
 
 ### BPM Detection & Beat Grid
 
-Automatic BPM analysis runs three complementary algorithms across multiple random segments of each loaded track and reaches a consensus:
+Automatic BPM analysis runs three complementary algorithms across multiple segments of each track and reaches a consensus:
 
-1. **Bass-energy onset + IOI histogram** - kick-drum focused (60–200 Hz bandpass)
-2. **Autocorrelation of onset envelope** - captures rhythmic patterns across the full track
-3. **Differential rectified energy autocorrelation** - full-band transient detection
+1. **Bass-energy onset + IOI histogram** – kick-drum focused (60–200 Hz bandpass)
+2. **Autocorrelation of onset envelope** – rhythmic patterns across the track
+3. **Differential rectified energy autocorrelation** – full-band transient detection
 
-Results are **cached by file-content hash** (`TrackDataCache`) in `~/.otodecks/trackdata/` - analysis only runs once per unique file.
-
-The **Beat Grid** (`{bpm, gridOffsetSecs, isManualBpm, isManualOffset}`) can be:
-- Set automatically from the detector
-- Corrected manually via the **Beat Grid tab**: BPM editor, nudge left/right, tap tempo, and grid reset
-
-The beat grid is displayed as overlay lines on the waveform and drives all beat-quantized operations.
+Results are cached by file-content hash (`TrackDataCache`) in `~/.otodecks/trackdata/` so analysis only runs once per unique file. Beat grids (`{bpm, gridOffsetSecs, isManualBpm, isManualOffset}`) can be adjusted via the **Beat Grid tab** (BPM editor, nudge, tap tempo, and reset).
 
 ### Beat Sync
 
-The `BeatSyncManager` provides master/slave cross-deck synchronization:
+`BeatSyncManager` provides master/slave synchronization between Deck 1 and Deck 2:
 
-- One deck is designated **master**; the other engages as **slave**
-- **Phase alignment** - on sync engage, the slave's playhead snaps to the master's current beat phase
-- **½×/1×/2× multiplier** - slave can track at half or double the master's tempo
-- **Continuous tracking** - a timer monitors master speed changes and pushes updated speed to synced slaves in real time
-- **Snap granularity** - configurable: 4 beats (1 bar), 2 beats, or 1 beat
-- **Status display** - `SYNCED`, `NO BPM`, `OUT OF RANGE`, or empty
+- **Phase alignment** – aligns slave playhead to the master's beat phase when sync engages
+- **½× / 1× / 2× multiplier** – supports half-time and double-time mixing
+- **Continuous tracking** – follows master tempo changes in real time
+- **Snap granularity** – 4 beats (1 bar), 2 beats, or 1 beat
+- **Status readout** – `SYNCED`, `NO BPM`, `OUT OF RANGE`, or empty
 
 ### Looping
-
-Full manual loop system with beat-aware resizing:
 
 | Control | Action |
 |---|---|
 | **IN** | Set loop-in point at current playhead |
 | **OUT** | Set loop-out point at current playhead |
-| **RELOOP** | Re-enable / disable the active loop |
+| **RELOOP** | Toggle the active loop on/off |
 | **×½** | Halve loop length |
 | **×2** | Double loop length |
 | **CLR** | Clear all loop points |
 
-The loop region is rendered as a coloured overlay on the waveform and zoomed waveform strip.
+Loops execute sample-accurately inside `TrackSource` and render as an overlay on both waveform displays.
 
 ### Beat Jump
 
-Eight buttons for instant beat-accurate position jumps: **±1, ±4, ±8, ±16 beats**. Jump distance is calculated from the active beat grid.
+Instant beat-accurate jumps of **±1, ±4, ±8, ±16 beats** based on the active beat grid.
 
 ### Quantization
 
-All performance actions can be **quantized to the beat grid**. When quantize is active, an action enters a pending state (shown in orange) and fires automatically at the next matching beat boundary.
-
-Quantizable actions:
+Quantized performance actions wait for the next matching beat boundary (highlighted in orange) before firing:
 
 - Play / Stop
-- Loop In / Loop Out
-- Loop Halve / Loop Double
-- Beat Jump (any distance)
-- Hot Cue Jump
-- Hot Cue Set
-
-The subdivision selector controls the snap resolution: 1 beat, ½ beat, ¼ beat, etc.
+- Loop In / Loop Out / Halve / Double
+- Beat Jump
+- Hot Cue Jump / Set
 
 ### Hot Cues
 
-Up to **6 colour-coded hot cue points** per deck:
+Up to **6 colour-coded hot cues** per deck:
 
-- **Left-click** a set cue button to jump to that position
-- **Right-click** for a context menu: Set, Clear, or Go To
-- Cue markers are rendered as coloured vertical lines on the waveform
-- Cue buttons **flash** as the playhead passes each cue position
-- Each cue stores its position in seconds and a unique colour hue
+- **Left-click** an empty cue to set it, or a set cue to jump to it
+- **Right-click** for Set, Clear, or Go To
+- Deletions support Undo (`Ctrl+Z` / toast bar)
+- Cue markers render with unified numbered colours across overview and zoomed waveforms
 
 ### Waveform Visualization
 
-Three complementary waveform views per deck:
-
 | View | Description |
 |---|---|
-| **Full Waveform** (`WaveformDisplay`) | Scrollable full-track overview; drag to scrub; renders cue markers, beat grid lines, and loop region overlay |
-| **Zoomed Waveform** (`ZoomedWaveform`) | Top-of-screen strip showing a close-up window around the playhead; click to seek |
-| **Jog Wheel** (`JogWheel`) | Circular spinning disc with playhead line; drag to scrub; timestamp overlay in centre |
+| **Overview Waveform** (`WaveformDisplay`) | Full-track view with played-region shading, cursor timestamp tooltip, cue/loop/grid overlays, and safe click handling while playing |
+| **Zoomed Waveform** (`ZoomedWaveform`) | VBlank-synced scrolling viewport (`1–32 s`, default `8 s`, shared across both decks) with beat ticks, bar lines, and a central 4-beat `PhaseMeter` |
+| **Jog Wheel** (`JogWheel`) | Spinning disc (`1.8 s`/rotation) with inner-disc **scratch** mode and outer-ring **pitch bend** (`±4%`) |
 
-**3-band RGB waveform colouring** - `WaveformBandAnalyzer` runs an offline 3-band IIR analysis (low <500 Hz, mid 500–5 000 Hz, high >5 000 Hz) and stores 4-byte frames at 50 ms resolution. The waveform renders each column tinted by spectral content: **red = bass, green = mids, blue = highs**. Band data is cached alongside BPM data and loads instantly on subsequent plays.
+**3-band RGB waveform colouring** – `WaveformBandAnalyzer` computes a 3-level mipmap (`150`, `40`, `5` frames/s) directly from the decoded `TrackBuffer` (red = bass, green = mids, blue = highs). Band data is cached as `BND2` files in `~/.otodecks/trackdata/`.
 
 ### Track Library
 
-The persistent track library is stored as XML at `~/.otodecks/Resource.xml`.
-
-- **Folder management** - create, rename, remove, and import-from-disk folders
-- **Track management** - add files via chooser dialog or drag-and-drop; remove individual tracks
-- **Per-deck sidebar** (`DeckLibrarySidebar`) - independent slide-in panel per deck with its own folder/track selection state and live text search
-- **Drag-and-drop** - drag tracks from the sidebar directly onto a deck queue
-- **Background BPM analysis on import** - newly added tracks are automatically queued for BPM detection; progress is reported to the UI
+- **Folder management** – create, rename, remove (with confirmation), and recursive folder import with progress bar and Cancel
+- **Rich metadata** – TagLib reads title, artist, album, genre, and key with sortable persisted columns
+- **Search & filters** – multi-word AND search (`This folder` / `Everywhere`) and `±6% BPM` tempo filter (including half/double)
+- **Session markers** – loaded now (`●`), played this session (`✓`), cached cues (`◆`), and missing-file detection with `Locate…`
+- **Undo & safe loading** – `UndoManager` for track removals and hot cues (`Ctrl+Z`), duplicate skipping by hash inside the same folder, and **"Lock playing deck"** confirmation when loading onto a playing deck
 
 ### Deck Queue
 
-Each deck has an independent track queue (`DeckQueue`):
+Each deck has an independent upcoming track queue (`DeckQueue`):
 
-- Ordered upcoming tracks backed by `std::deque<track>`
-- **Left-click** a row to load that track immediately
-- **Right-click** for context menu: remove, move up, move down, clear queue
+- **Left-click** a row to load that track
+- **Right-click** to remove, move up/down, or clear
 - Accepts drag-and-drop from `DeckLibrarySidebar`
-- Displays track index, title, and formatted duration (M:SS)
+
+---
+
+## Supported File Formats
+
+VirtualDecks uses JUCE's built-in audio format readers (`registerBasicFormats()` with `JUCE_USE_MP3AUDIOFORMAT=1`):
+
+- **WAV** (`.wav`)
+- **AIFF** (`.aiff`, `.aif`)
+- **FLAC** (`.flac`)
+- **Ogg Vorbis** (`.ogg`)
+- **MP3** (`.mp3`)
+
+---
+
+## Recommended Audio Setup
+
+- **Sample rate:** `44100 Hz` or `48000 Hz`
+- **Buffer size:** `256` or `512` samples for low-latency cueing and scratching (use `512–1024` on older hardware if you hear crackles)
+- **Linux headphone cueing:** Install `pipewire-jack` (or JACK2) so VirtualDecks can enumerate individual output sinks (e.g. Speakers + Headphones) alongside ALSA.
+- **Unplugging/reconnecting:** Audio device changes are handled safely without silencing the decks, but always test your interface before a set.
+
+---
+
+## Data Storage & Backup
+
+All user data is stored under `~/.otodecks/` (Windows: `%USERPROFILE%\.otodecks\`):
+
+| File / Directory | Contents |
+|---|---|
+| `Resource.xml` | Track library folders and track metadata |
+| `AppSettings.xml` | Audio device state, tempo ranges, UI scale, crossfader curve, and preferences |
+| `KeyMappings.xml` | Custom keyboard shortcuts |
+| `MidiMappings.xml` | Custom MIDI controller mappings |
+| `FxSettings.xml` | Saved FX selections and parameter values |
+| `trackdata/` | Per-track BPM, beat grid, hot cues, loops (`.json`), and waveform mipmaps (`.bands`) |
+
+**How to back up:** Close VirtualDecks and copy the entire `~/.otodecks/` folder to a safe location. Writes use atomic temporary files with `.bak` backups (`SafeFileWriter`).
 
 ---
 
 ## Architecture
 
-```
-VirtualDecksApplication  (juce::JUCEApplication)
-└── MainWindow           (juce::DocumentWindow)
-    └── MainComponent    (juce::AudioAppComponent)
-         ├── AudioEngine
-         │    ├── DJAudioPlayer × 2       - per-deck signal chain + FxChain
-         │    └── MixerAudioSource        - mixes both players
-         ├── BeatSyncManager              - cross-deck sync timer
-         ├── DeckGUI × 2
-         │    ├── WaveformDisplay         - full waveform + cue/grid/loop overlays
-         │    ├── ZoomedWaveform          - zoomed strip at top of screen
-         │    ├── JogWheel                - circular jog display
-         │    ├── DeckLibrarySidebar      - slide-in library panel
-         │    ├── DeckQueue               - upcoming track list
-         │    └── 9-tab control panel
-         │         ├── Hot Cues   (6 buttons)
-         │         ├── Beat Grid  (BPM editor, tap tempo, nudge)
-         │         ├── Beat Jump  (±1/4/8/16)
-         │         ├── Loop       (IN/OUT/RELOOP/×½/×2/CLR)
-         │         ├── Quantize   (subdivision selector)
-         │         ├── Sync       (master/slave, ×½/×1/×2, phase snap)
-         │         ├── Pad FX    (6 momentary tiles)
-         │         ├── Beat FX   (7 selectable effects)
-         │         └── Release FX (3 momentary tiles)
-         └── CrossFader slider            - master cross-fade
-```
-
-**Waveform component inheritance:**
-
-```
-juce::Slider → WaveformDisplay → ZoomedWaveform → JogWheel
-```
-
-**Lock-free audio thread safety:**
-
-All UI-to-audio communication passes through `AudioCommandFifo<256>` - a trivially-copyable command struct ring buffer drained at the top of every `getNextAudioBlock`. No mutexes are held on the audio thread.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete signal path, threading model, lock-free rules, and directory overview.
 
 ---
 
 ## Project Structure
 
-```
+```text
 .
-├── CMakeLists.txt              - root build config (v0.9.8, FetchContent deps)
-├── assets/                     - SVG icons, PNG logo, default font, effects.json
+├── CMakeLists.txt              - root build config (uses ${PROJECT_VERSION}, FetchContent)
+├── ARCHITECTURE.md             - signal path, threads, and real-time rules
+├── Build.md                    - cross-platform build and packaging guide
+├── changelog.md                - release history
+├── assets/                     - SVG icons and PNG logo (bundled via VirtualDecksBinaryData)
+├── tests/                      - automated engine, control, and data tests (VD_BUILD_TESTS)
 └── src/
-    ├── Main.cpp                - application entry point
-    ├── MainComponent.cpp       - main component with audio setup and crossfader UI
-    ├── MainComponent.h
-    ├── CMakeLists.txt          - source file list and binary data registration
-    ├── core/                   - core app systems and audio engine
-    │    ├── CMakeLists.txt
-    │    ├── analysis/          - BPM detection, beat sync, waveform band analysis
-    │    ├── audio/             - DJAudioPlayer, AudioEngine, track playback chain
-    │    ├── data/              - library persistence, track metadata, caches, settings
-    │    ├── effects/           - FX chain, effect processors, parameter definitions
-    │    └── midi/              - MIDI mapper and mapping support
-    ├── ui/                     - user interface components and panels
-    │    ├── CMakeLists.txt
-    │    ├── decks/             - deck UI, queue, library sidebar controls
-    │    ├── library/           - playlist display and folder/track browsing UI
-    │    ├── settings/          - settings panels, custom look-and-feel, effect modal
-    │    └── waveforms/         - waveform display, zoomed strip, jog wheel visuals
-    └── utilities/              - shared utilities, UI constants, cue callback helpers
-        ├── CMakeLists.txt
-        ├── CueAudioCallback.cpp
-        ├── CueAudioCallback.h
-        ├── IconTabButton.h
-        └── UIConstants.h
+    ├── Main.cpp                - application entry point and single-instance lock
+    ├── MainComponent.{h,cpp}   - root UI, audio device managers, mixer, PhaseMeter
+    ├── core/
+    │   ├── analysis/           - BPM detection, BeatGrid, BeatSyncManager, WaveformBandAnalyzer
+    │   ├── audio/              - AudioEngine, DJAudioPlayer, TrackBuffer, TrackSource, KeyLock
+    │   ├── control/            - Actions, ActionDispatcher, DeckController, DeckState, KeyboardController
+    │   ├── data/               - Library, Track, TrackDataCache, AppSettings, MidiMappings, SafeFileWriter
+    │   ├── effects/            - FxChain, FxFactory, FxIds, FxProcessors, FxSettings, AudioCommandFifo
+    │   └── midi/               - MidiMapper
+    ├── ui/
+    │   ├── decks/              - DeckGUI, DeckLibrarySidebar, DeckQueue
+    │   ├── library/            - PlaylistComponent (legacy view; refactor pending)
+    │   ├── settings/           - SettingsPanel, FxParameterModal, Keyboard/MidiMappingsPanel, CustomLookAndFeel
+    │   └── waveforms/          - WaveformDisplay, ZoomedWaveform, JogWheel
+    └── utilities/              - CueAudioCallback, IconTabButton, UIConstants
 ```
 
 ---
 
 ## Building
 
-Relase Build: Read `Build.md`
+See [Build.md](Build.md) for full Windows, Linux, and packaging instructions.
 
-**Requirements:**
+**Quick start (Linux):**
 
-- CMake 3.25+
-- C++17 compiler (GCC 10+ or Clang 12+)
-- Ninja (recommended) or Make
-- Linux: `libasound2-dev`, `libx11-dev`, `libxext-dev`, `libxrender-dev`, `libxrandr-dev`, `libfreetype6-dev`, `libfontconfig1-dev`
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVD_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
 ---
 
 ## Keyboard Shortcuts
 
-Every shortcut can be customized under **Settings → Keyboard** (overrides are saved to `~/.otodecks/KeyMappings.xml`). Press `Ctrl+/` (`Cmd+/` on macOS) in the app to open the live shortcut overview.
+Every shortcut can be customized under **Settings → Keyboard** (saved to `~/.otodecks/KeyMappings.xml`). Press `Ctrl+/` (`Cmd+/` on macOS) in the app to open the live shortcut overview.
 
 | Action | Deck 1 | Deck 2 |
 |---|---|---|
@@ -325,6 +306,7 @@ Every shortcut can be customized under **Settings → Keyboard** (overrides are 
 | Search | `Ctrl`+`F` |
 | Crossfader left / right | `←` `→` |
 | Remove selected track (asks first) | `Delete` |
+| Undo | `Ctrl`+`Z` |
 | Close panel or dialog | `Esc` |
 | Settings | `Ctrl`+`,` |
 | Show all shortcuts | `Ctrl`+`/` |
@@ -335,7 +317,6 @@ Every shortcut can be customized under **Settings → Keyboard** (overrides are 
 
 ## Acknowledgments
 
-- [JUCE Framework](https://juce.com) - audio engine, UI toolkit, and build infrastructure
-- [TagLib](https://taglib.org) - audio metadata reading
-- [xwax](https://xwax.org) - vinyl emulation algorithms
-- [dubstep-warrior/DJDecks](https://github.com/dubstep-warrior/djdecks) - original project
+- [JUCE Framework](https://juce.com) – audio engine, UI toolkit, and build infrastructure
+- [TagLib](https://taglib.org) – audio metadata reading
+- [dubstep-warrior/DJDecks](https://github.com/dubstep-warrior/djdecks) – original project

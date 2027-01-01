@@ -794,8 +794,6 @@ void MainComponent::paint(juce::Graphics& g)
  */
 void MainComponent::resized()
 {
-	DBG("MainComponent::resized");
-
 	// ── Shared layout constants ───────────────────────────────────────────────
 	constexpr int kZoomBaseH       = 75;   // zoomed waveform base height
 	constexpr int kZoomGrowDivisor = 32;   // grow zoom strip slowly with window height
