@@ -3,9 +3,9 @@
 #include "Library.h"
 #include "SafeFileWriter.h"
 #include "TrackDataCache.h"
-#include <taglib/fileref.h>
-#include <taglib/tag.h>
-#include <taglib/tpropertymap.h>
+#include <fileref.h>
+#include <tag.h>
+#include <tpropertymap.h>
 #include <unordered_set>
 
 //==============================================================================
@@ -1291,7 +1291,7 @@ bool Library::persistTreeToDisk(juce::ValueTree tree, juce::String filePath)
 	juce::MemoryOutputStream out(buf, false);
 	tree.writeToStream(out);
 	out.flush();
-	if (out.getStatus().failed())
+	if (buf.getSize() == 0)
 		return false;
 
 	return SafeFileWriter::writeFileSafely(juce::File(filePath), buf.getData(), buf.getSize());

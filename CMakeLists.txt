@@ -156,7 +156,7 @@ target_link_libraries(juceDjApp PRIVATE
 
 if(taglib_POPULATED)
     get_property(tag_dirs DIRECTORY "${taglib_SOURCE_DIR}/taglib" PROPERTY INCLUDE_DIRECTORIES)
-    target_include_directories(juceDjApp PRIVATE ${tag_dirs} "${taglib_SOURCE_DIR}/taglib")
+    target_include_directories(juceDjApp PRIVATE ${tag_dirs} "${taglib_SOURCE_DIR}" "${taglib_SOURCE_DIR}/taglib")
 endif()
 
 target_compile_definitions(juceDjApp PRIVATE

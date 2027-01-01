@@ -257,9 +257,6 @@ public:
     void handleMessageOnUiThread(const juce::MidiMessage& message);
 
     static bool isButtonAction(MidiActionTarget action);
-    static bool isContinuousAction(MidiActionTarget action);
-    static bool isMomentaryAction(MidiActionTarget action);
-    static bool isJogAction(MidiActionTarget action);
     static bool isHotCueUnifiedAction(MidiActionTarget action);
 
     void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;

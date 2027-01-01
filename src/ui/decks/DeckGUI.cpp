@@ -492,8 +492,8 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 			grid.bpm = std::round(newBpm * 100.0) / 100.0;
 			grid.isManualBpm = true;
 			player->setBeatGrid(grid);
-			if (beatSyncManager != nullptr)
-				beatSyncManager->onBpmUpdated(deckIndex);
+			if (syncManager != nullptr)
+				syncManager->onBpmUpdated(deckIndex);
 			updateGridBpmDisplay();
 			saveTrackData(grid);
 		}
@@ -572,18 +572,12 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 		transportContainer.addChildComponent(*btn);
 	}
 
-	const std::unique_ptr<juce::XmlElement> playButton_xml(juce::XmlDocument::parse(BinaryData::playButton_svg));
-	const std::unique_ptr<juce::XmlElement> playButtonHover_xml(juce::XmlDocument::parse(BinaryData::playButtonHover_svg));
-	const std::unique_ptr<juce::XmlElement> stopButton_xml(juce::XmlDocument::parse(BinaryData::pauseButton_svg));
-	const std::unique_ptr<juce::XmlElement> stopButtonHover_xml(juce::XmlDocument::parse(BinaryData::pauseButtonHover_svg));
-	const std::unique_ptr<juce::XmlElement> loadButton_xml(juce::XmlDocument::parse(BinaryData::loadButton_svg));
-	const std::unique_ptr<juce::XmlElement> loadButtonHover_xml(juce::XmlDocument::parse(BinaryData::loadButtonHover_svg));
-	playButtonImage = juce::Drawable::createFromSVG(*playButton_xml);
-	playButtonHoverImage = juce::Drawable::createFromSVG(*playButtonHover_xml);
-	stopButtonImage = juce::Drawable::createFromSVG(*stopButton_xml);
-	stopButtonHoverImage = juce::Drawable::createFromSVG(*stopButtonHover_xml);
-	loadButtonImage = juce::Drawable::createFromSVG(*loadButton_xml);
-	loadButtonHoverImage = juce::Drawable::createFromSVG(*loadButtonHover_xml);
+	playButtonImage = juce::Drawable::createFromSVGString(BinaryData::playButton_svg);
+	playButtonHoverImage = juce::Drawable::createFromSVGString(BinaryData::playButtonHover_svg);
+	stopButtonImage = juce::Drawable::createFromSVGString(BinaryData::pauseButton_svg);
+	stopButtonHoverImage = juce::Drawable::createFromSVGString(BinaryData::pauseButtonHover_svg);
+	loadButtonImage = juce::Drawable::createFromSVGString(BinaryData::loadButton_svg);
+	loadButtonHoverImage = juce::Drawable::createFromSVGString(BinaryData::loadButtonHover_svg);
 
 	playButton.setImages(playButtonImage.get(),
 		playButtonHoverImage.get(),
@@ -1514,8 +1508,8 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 				grid.bpm = std::round(newBpm * 100.0) / 100.0;
 				grid.isManualBpm = true;
 				player->setBeatGrid(grid);
-				if (beatSyncManager != nullptr)
-					beatSyncManager->onBpmUpdated(deckIndex);
+				if (syncManager != nullptr)
+					syncManager->onBpmUpdated(deckIndex);
 				updateGridBpmDisplay();
 				saveTrackData(grid);
 			}
@@ -1561,8 +1555,8 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 				}
 
 				player->setBeatGrid(grid);
-				if (beatSyncManager != nullptr)
-					beatSyncManager->onBpmUpdated(deckIndex);
+				if (syncManager != nullptr)
+					syncManager->onBpmUpdated(deckIndex);
 				updateGridBpmDisplay();
 				saveTrackData(grid);
 			}
@@ -2150,7 +2144,7 @@ void DeckGUI::finishLoadDeck() {
 				if (cp.relativePos >= 0.0)
 					self->deckController.setHotCueValue(i, cp.relativePos, cp.hue);
 				else
-					self->deckController.clearHotCue(i);
+					self->deckController.setHotCueValue(i, -1.0, 0.0f);
 			}
 			self->waveformDisplay.setCuePoints(self->deckController.getHotCues());
 			self->zoomedDisplay->setCuePoints(self->deckController.getHotCues());
@@ -2283,8 +2277,8 @@ void DeckGUI::resetManualBeatGrid() {
 	grid.downbeatUncertain = player->isDetectedDownbeatUncertain();
 	grid.syncSingleSection();
 	player->setBeatGrid(grid);
-	if (beatSyncManager != nullptr)
-		beatSyncManager->onBpmUpdated(deckIndex);
+	if (syncManager != nullptr)
+		syncManager->onBpmUpdated(deckIndex);
 	updateGridBpmDisplay();
 
 	if (currentFileHash.isNotEmpty()) {
@@ -2318,8 +2312,8 @@ void DeckGUI::onBpmAnalysisComplete(const juce::String& fileHash, const BpmResul
 	grid.syncSingleSection();
 	player->setBeatGrid(grid);
 
-	if (beatSyncManager != nullptr)
-		beatSyncManager->onBpmUpdated(deckIndex);
+	if (syncManager != nullptr)
+		syncManager->onBpmUpdated(deckIndex);
 
 	updateGridBpmDisplay();
 }

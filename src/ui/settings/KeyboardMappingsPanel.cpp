@@ -118,7 +118,7 @@ KeyboardMappingsPanel::KeyboardMappingsPanel(Control::KeyboardController& contro
 
 void KeyboardMappingsPanel::paint(juce::Graphics& g)
 {
-    g.fillAll(UI::bgPanel);
+    g.fillAll(UI::bgSurface);
 }
 
 void KeyboardMappingsPanel::resized()
@@ -274,7 +274,7 @@ void KeyboardMappingsPanel::showShortcutsOverview(const Control::KeyboardControl
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned(new ShortcutsOverviewContent(controller));
     options.dialogTitle = "Keyboard Shortcuts";
-    options.dialogBackgroundColour = UI::bgPanel;
+    options.dialogBackgroundColour = UI::bgSurface;
     options.escapeKeyTriggersCloseButton = true;
     options.useNativeTitleBar = false;
     options.resizable = true;

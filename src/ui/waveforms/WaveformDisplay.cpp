@@ -15,10 +15,10 @@ WaveformDisplay::~WaveformDisplay() = default;
 
 void WaveformDisplay::loadTrack(const track& t)
 {
-	isLoaded           = t.url.isValid();
+	isLoaded           = ! t.url.isEmpty();
 	songNameLoaded     = isLoaded ? t.title : juce::String();
 	trackDefaultBpm    = isLoaded ? t.bpm   : 0.0;
-	totalLengthSecs    = isLoaded ? juce::jmax(0.0, (double) t.length) : 0.0;
+	totalLengthSecs    = isLoaded ? juce::jmax(0.0, t.lengthInSeconds) : 0.0;
 	position           = 0.0;
 	cueTargets.clear();
 	waveformData       = nullptr;

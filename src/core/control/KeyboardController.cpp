@@ -17,16 +17,8 @@ constexpr int fKey(int n) noexcept
     return KeyboardController::kKeyF1 + (n - 1);
 }
 
-#if JUCE_MODULE_AVAILABLE_juce_gui_basics
-static_assert(KeyboardController::kKeySpace  == juce::KeyPress::spaceKey,       "spaceKey mismatch");
-static_assert(KeyboardController::kKeyEscape == juce::KeyPress::escapeKey,      "escapeKey mismatch");
-static_assert(KeyboardController::kKeyDelete == juce::KeyPress::deleteKey,      "deleteKey mismatch");
-static_assert(KeyboardController::kKeyLeft   == juce::KeyPress::leftKey,        "leftKey mismatch");
-static_assert(KeyboardController::kKeyRight  == juce::KeyPress::rightKey,       "rightKey mismatch");
-static_assert(KeyboardController::kKeyUp     == juce::KeyPress::upKey,          "upKey mismatch");
-static_assert(KeyboardController::kKeyDown   == juce::KeyPress::downKey,        "downKey mismatch");
-static_assert(KeyboardController::kKeyF1     == juce::KeyPress::F1Key,          "F1Key mismatch");
-#endif
+// Note: juce::KeyPress::*Key constants are non-constexpr in JUCE 9, so
+// compile-time static_assert checks are omitted here.
 
 const std::array<ShortcutMeta, KeyboardController::kNumShortcuts>& buildMetaTable() noexcept
 {

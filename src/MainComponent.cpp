@@ -1086,7 +1086,7 @@ void MainComponent::updateHeadphoneDeviceStatus()
 			warning = "No headphone output device selected.";
 		}
 		else if (masterDev != nullptr && masterDev->getName() == hpDev->getName()
-		         && masterDev->getActiveOutputChannels().intersects(hpDev->getActiveOutputChannels()))
+		         && ! (masterDev->getActiveOutputChannels() & hpDev->getActiveOutputChannels()).isZero())
 		{
 			warning = "Warning: Headphones and Master share the same outputs. The audience will hear your cue!";
 		}
@@ -1190,7 +1190,7 @@ void MainComponent::timerCallback()
 	}
 
 	// Plan 12 (H35): update shared 4-beat bar phase meter between zoomed waveforms.
-	auto computeBarBeat = [](const DJAudioPlayer& p) -> int {
+	auto computeBarBeat = [](DJAudioPlayer& p) -> int {
 		if (! p.isLoaded()) return -1;
 		const double bpm = p.getBeatGrid().bpm;
 		if (bpm <= 0.0) return -1;

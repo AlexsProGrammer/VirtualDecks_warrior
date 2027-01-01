@@ -188,6 +188,21 @@ public:
   /// Stop debounce timer and synchronously persist any pending library edits.
   void flushPendingSaveNow(int timeoutMs = 5000);
 
+  /// Trigger background analysis for any file (even if not in library, e.g. dropped onto a deck).
+  void analyzeTrackFile(const juce::File& audioFile, const juce::String& fileHash, bool highPriority = false);
+
+  /// Optional callback invoked on the message thread when BPM analysis completes (Plan 08: H19).
+  std::function<void(const juce::String& fileHash, const BpmResult& result)> onBpmAnalysisComplete;
+
+  /// True while at least one ingest job is in-flight (drives progress UI).
+  bool isIngesting() const { return ingestActive.load(std::memory_order_acquire); }
+
+  /// Latest progress label text (safe from any thread).
+  juce::String getIngestProgressText() const;
+
+  void addIngestProgressListener   (IngestProgressListener* l) { ingestListeners.add(l); }
+  void removeIngestProgressListener(IngestProgressListener* l) { ingestListeners.remove(l); }
+
   //==============================================================================
 
 private:
@@ -387,12 +402,6 @@ private:
   /// Queue all tracks in a folder for background BPM analysis
   void queueBpmAnalysis(std::vector<track>& tracks);
 
-  /// Trigger background analysis for any file (even if not in library, e.g. dropped onto a deck).
-  void analyzeTrackFile(const juce::File& audioFile, const juce::String& fileHash, bool highPriority = false);
-
-  /// Optional callback invoked on the message thread when BPM analysis completes (Plan 08: H19).
-  std::function<void(const juce::String& fileHash, const BpmResult& result)> onBpmAnalysisComplete;
-
   /// Callback when background BPM analysis completes
   void bpmAnalysisComplete(const juce::String& fileHash, const BpmResult& result) override;
 
@@ -464,15 +473,6 @@ private:
   /// Build the tree on the message thread and dispatch the actual write
   /// onto the savePool. Called by the debounce timer when quiet.
   void flushSaveNow();
-
-  /// True while at least one ingest job is in-flight (drives progress UI).
-  bool isIngesting() const { return ingestActive.load(std::memory_order_acquire); }
-
-  /// Latest progress label text (safe from any thread).
-  juce::String getIngestProgressText() const;
-
-  void addIngestProgressListener   (IngestProgressListener* l) { ingestListeners.add(l); }
-  void removeIngestProgressListener(IngestProgressListener* l) { ingestListeners.remove(l); }
 
   /// Cumulative counters for the active ingest batch (message thread only).
   IngestSummary currentIngestSummary;

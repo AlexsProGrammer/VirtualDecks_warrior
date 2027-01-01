@@ -116,10 +116,8 @@ void CustomLookAndFeel::paintCardBackground(juce::Graphics& g, juce::Rectangle<f
 std::unique_ptr<juce::Drawable> CustomLookAndFeel::loadIcon(const char* svgData, juce::Colour tint)
 {
 	if (svgData == nullptr) return nullptr;
-	const std::unique_ptr<juce::XmlElement> svgXml(juce::XmlDocument::parse(svgData));
-	if (svgXml == nullptr) return nullptr;
 
-	auto drawable = juce::Drawable::createFromSVG(*svgXml);
+	auto drawable = juce::Drawable::createFromSVGString(svgData);
 	if (drawable != nullptr && ! tint.isTransparent())
 		drawable->replaceColour(juce::Colours::white, tint);
 	return drawable;
