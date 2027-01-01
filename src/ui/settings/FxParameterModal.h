@@ -10,13 +10,11 @@
  *
  * The modal binds directly to a single FxProcessor instance (lifetime owned
  * by FxChain, which outlives the modal) and:
- *  - Renders one slider per parameter with name + unit + value
- *  - Exposes a Bypass toggle, a Reset-to-defaults button and a Save button
- *
- * Parameter changes are written straight into FxParameter::value (atomic);
- * the audio thread will pick them up on the next block. The Save callback
- * is supplied by the caller (DeckGUI) and is responsible for persisting the
- * full FX state across both decks.
+ *  - Renders one slider per parameter with formatted value (percent, ms, s, beats, Hz)
+ *  - Double-click on a slider resets that parameter to its default
+ *  - Click on the value label to type a value directly
+ *  - Exposes a Bypass toggle and a Reset-to-defaults button
+ *  - Auto-saves via SaveCallback on every change (no separate Save button)
  */
 class FxParameterModal : public juce::Component
 {
@@ -31,10 +29,11 @@ public:
 	void resized() override;
 
 	int getPreferredHeight() const noexcept;
-	int getPreferredWidth()  const noexcept { return 240; }
+	int getPreferredWidth()  const noexcept { return 250; }
 
 private:
 	void buildControls();
+	void triggerAutoSave();
 
 	FxProcessor& fx;
 	juce::Colour themeColour;
@@ -43,7 +42,6 @@ private:
 	juce::Label titleLabel;
 	juce::ToggleButton bypassToggle { "Bypass" };
 	juce::TextButton   resetButton  { "RESET" };
-	juce::TextButton   saveButton   { "SAVE" };
 
 	struct Row
 	{

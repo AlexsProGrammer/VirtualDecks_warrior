@@ -58,9 +58,11 @@ struct AudioCommand
 		BeatJump,             // intPayload    = beats
 
 		// FX engine (see FxChain / FxProcessor for semantics)
-		// Encoding: intPayload = (categoryIndex * 1000) + auxiliary integer.
-		FxSelect,             // intPayload  = cat*1000 + processorIndex
+		// Encoding: intPayload = (categoryIndex * 1000) + FxId (or index for legacy FxSelect).
+		FxSelect,             // intPayload  = cat*1000 + fxId
 		FxSetEngaged,         // intPayload  = cat*1000 + (engaged ? 1 : 0)
+		FxSelectAndEngage,    // intPayload  = cat*1000 + fxId, doublePayload = engaged ? 1.0 : 0.0
+		FxReset,              // intPayload  = cat*1000 + fxId
 		FxSetBpm              // doublePayload = current effective BPM
 	};
 

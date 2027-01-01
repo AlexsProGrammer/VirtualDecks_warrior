@@ -511,9 +511,9 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
 		{
 			const int packed = cmd.intPayload;
 			const int cat    = packed / 1000;
-			const int idx    = packed - cat * 1000;
+			const int fxId   = packed - cat * 1000;
 			if (cat >= 0 && cat < (int) FxCategory::Count)
-				fxChain.setActiveIndex((FxCategory) cat, idx);
+				fxChain.setActiveById((FxCategory) cat, (FxId) fxId);
 			break;
 		}
 		case AudioCommand::Tag::FxSetEngaged:
@@ -523,9 +523,28 @@ void DJAudioPlayer::applyCommand(const AudioCommand& cmd) noexcept
 			const int flag   = packed - cat * 1000;
 			if (cat >= 0 && cat < (int) FxCategory::Count)
 			{
-				if (auto* fx = fxChain.getActiveProcessor((FxCategory) cat))
-					fx->setEngaged(flag != 0);
+				const FxId activeId = fxChain.getActiveId((FxCategory) cat);
+				if (activeId != FxId::None)
+					fxChain.setActiveAndEngagedById((FxCategory) cat, activeId, flag != 0);
 			}
+			break;
+		}
+		case AudioCommand::Tag::FxSelectAndEngage:
+		{
+			const int packed = cmd.intPayload;
+			const int cat    = packed / 1000;
+			const int fxId   = packed - cat * 1000;
+			if (cat >= 0 && cat < (int) FxCategory::Count)
+				fxChain.setActiveAndEngagedById((FxCategory) cat, (FxId) fxId, cmd.doublePayload != 0.0);
+			break;
+		}
+		case AudioCommand::Tag::FxReset:
+		{
+			const int packed = cmd.intPayload;
+			const int cat    = packed / 1000;
+			const int fxId   = packed - cat * 1000;
+			if (cat >= 0 && cat < (int) FxCategory::Count)
+				fxChain.requestResetById((FxCategory) cat, (FxId) fxId);
 			break;
 		}
 		case AudioCommand::Tag::FxSetBpm:

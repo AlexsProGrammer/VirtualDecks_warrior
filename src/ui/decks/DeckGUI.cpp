@@ -1379,11 +1379,16 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 	}
 
 	if (button == &beatFxOnButton) {
-		postFxEngaged(FxCategory::Beat, beatFxOnButton.getToggleState());
+		const int selectedComboId = beatFxSelector.getSelectedId();
+		const FxId selectedId = selectedComboId > 0 ? (FxId) (selectedComboId - 1) : FxId::None;
+		postFxSelectAndEngage(FxCategory::Beat, selectedId, beatFxOnButton.getToggleState());
+		refreshFxUiFor(selectedId);
 	}
 
 	if (button == &beatFxEditButton) {
-		showFxParameterModal(FxCategory::Beat, &beatFxEditButton);
+		const int selectedComboId = beatFxSelector.getSelectedId();
+		const FxId selectedId = selectedComboId > 0 ? (FxId) (selectedComboId - 1) : FxId::None;
+		showFxParameterModal(FxCategory::Beat, selectedId, &beatFxEditButton);
 	}
 
 	// Sync controls
@@ -3019,43 +3024,36 @@ void DeckGUI::buildFxPanels()
 {
 	const auto themeMid = juce::Colours::black;
 
-	// ---- Pad FX tiles --------------------------------------------------------
+	// ---- Pad FX tiles (only available effects; no empty trailing tile) -------
 	{
 		auto procs = FxFactory::buildCategory(FxCategory::Pad);
-		// Tile 0 of FxFactory output is "None" - we skip it for the display
-		// grid but keep its index inside the chain.
-		const int kTiles = 8;
-		padFxTiles.reserve(kTiles);
-		for (int slot = 0; slot < kTiles; ++slot) {
+		padFxTiles.reserve(procs.size());
+		for (int i = 1; i < (int) procs.size(); ++i) {
+			if (! procs[(size_t) i]->isAvailable()) continue;
+			const FxId fxId = procs[(size_t) i]->getId();
+			const int tileIndex = (int) padFxTiles.size();
 			auto tile = std::make_unique<MomentaryFxTile>();
-			int procIdx = slot + 1; // skip None at index 0
-			juce::String label = "-";
-			if (procIdx < (int) procs.size()) {
-				label = procs[procIdx]->getName();
-			}
-			tile->setButtonText(label);
+			tile->setButtonText(procs[(size_t) i]->getName());
 			tile->setColour(juce::TextButton::buttonColourId, themeMid);
 			tile->setColour(juce::TextButton::buttonOnColourId, theme.withAlpha(0.85f));
 			tile->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
 			tile->setColour(juce::TextButton::textColourOnId,  juce::Colours::black);
 			tile->setLookAndFeel(&customLookAndFeel);
 
-			tile->onEngageChanged = [this, procIdx](bool engaged) {
-				if (procIdx >= 1) {
-					if (engaged) {
-						postFxSelect(FxCategory::Pad, procIdx);
-						postFxEngaged(FxCategory::Pad, true);
-						padFxHeldIndex = procIdx;
-					}
-					else {
-						postFxEngaged(FxCategory::Pad, false);
-						padFxHeldIndex = -1;
-					}
+			tile->onEngageChanged = [this, fxId, tileIndex](bool engaged) {
+				if (engaged) {
+					postFxSelectAndEngage(FxCategory::Pad, fxId, true);
+					padFxHeldIndex = tileIndex;
+				}
+				else {
+					postFxSelectAndEngage(FxCategory::Pad, fxId, false);
+					padFxHeldIndex = -1;
 				}
 			};
-			tile->onShowParameters = [this, procIdx]() {
-				postFxSelect(FxCategory::Pad, procIdx);
-				showFxParameterModal(FxCategory::Pad, padFxTiles[(size_t) (procIdx - 1)].get());
+			// Right-click opens modal for the clicked effect ID without changing active FX.
+			tile->onShowParameters = [this, fxId, tileIndex]() {
+				if (tileIndex >= 0 && tileIndex < (int) padFxTiles.size())
+					showFxParameterModal(FxCategory::Pad, fxId, padFxTiles[(size_t) tileIndex].get());
 			};
 
 			transportContainer.addChildComponent(*tile);
@@ -3068,35 +3066,41 @@ void DeckGUI::buildFxPanels()
 		auto procs = FxFactory::buildCategory(FxCategory::Beat);
 		beatFxSelector.clear(juce::dontSendNotification);
 		for (int i = 0; i < (int) procs.size(); ++i) {
-			beatFxSelector.addItem(procs[i]->getName(), i + 1); // ComboBox ids are 1-based
+			if (i > 0 && ! procs[(size_t) i]->isAvailable()) continue;
+			const FxId fxId = procs[(size_t) i]->getId();
+			beatFxSelector.addItem(procs[(size_t) i]->getName(), (int) fxId + 1); // ComboBox ids are 1-based
 		}
-		beatFxSelector.setSelectedId(1, juce::dontSendNotification); // None
+		beatFxSelector.setSelectedId((int) FxId::None + 1, juce::dontSendNotification);
 		beatFxSelector.setColour(juce::ComboBox::backgroundColourId, UI::bgRoot);
 		beatFxSelector.setColour(juce::ComboBox::textColourId, juce::Colours::white);
 		beatFxSelector.setColour(juce::ComboBox::outlineColourId, theme.withAlpha(0.5f));
 		beatFxSelector.setLookAndFeel(&customLookAndFeel);
 		beatFxSelector.onChange = [this]() {
-			int idx = beatFxSelector.getSelectedId() - 1;
-			if (idx >= 0) postFxSelect(FxCategory::Beat, idx);
+			const int sel = beatFxSelector.getSelectedId();
+			if (sel <= 0) return;
+			const FxId fxId = (FxId) (sel - 1);
+			const bool isOn = beatFxOnButton.getToggleState();
+			postFxSelectAndEngage(FxCategory::Beat, fxId, isOn);
+			refreshFxUiFor(fxId);
 		};
 		transportContainer.addChildComponent(beatFxSelector);
 
-		// Beat division: maps 1..7 → 1/16, 1/8, 1/4, 1/2, 1, 2, 4 beats.
+		// Beat division: maps 1..7 -> 1/16, 1/8, 1/4, 1/2, 1, 2, 4 beats.
 		beatFxDivisionBox.clear(juce::dontSendNotification);
-		const char* divNames[7] = { "1/16", "1/8", "1/4", "1/2", "1 BEAT", "2 BEAT", "4 BEAT" };
 		for (int i = 0; i < 7; ++i)
-			beatFxDivisionBox.addItem(divNames[i], i + 1);
-		beatFxDivisionBox.setSelectedId(3, juce::dontSendNotification); // 1/4 default
+			beatFxDivisionBox.addItem(FxParameter::beatDivisionLabel(i), i + 1);
+		beatFxDivisionBox.setSelectedId(4, juce::dontSendNotification); // 1/2 default (matches Echo)
 		beatFxDivisionBox.setColour(juce::ComboBox::backgroundColourId, UI::bgRoot);
 		beatFxDivisionBox.setColour(juce::ComboBox::textColourId, juce::Colours::white);
 		beatFxDivisionBox.setColour(juce::ComboBox::outlineColourId, theme.withAlpha(0.5f));
 		beatFxDivisionBox.setLookAndFeel(&customLookAndFeel);
 		beatFxDivisionBox.onChange = [this]() {
-			// Atomic parameter write - bypass FIFO.
 			auto& chain = player->getFxChain();
-			if (auto* fx = chain.getActiveProcessor(FxCategory::Beat)) {
+			const int sel = beatFxSelector.getSelectedId();
+			const FxId fxId = sel > 0 ? (FxId) (sel - 1) : chain.getActiveId(FxCategory::Beat);
+			if (auto* fx = chain.getProcessorById(FxCategory::Beat, fxId)) {
 				for (auto& p : fx->getParameters()) {
-					if (p.name == "Time") {
+					if (p.isBeatDivision()) {
 						double code = beatFxDivisionBox.getSelectedId() - 1; // 0..6
 						p.set(code);
 						break;
@@ -3118,13 +3122,15 @@ void DeckGUI::buildFxPanels()
 		beatFxWetSlider.setSliderStyle(juce::Slider::LinearHorizontal);
 		beatFxWetSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
 		beatFxWetSlider.setRange(0.0, 1.0, 0.01);
-		beatFxWetSlider.setValue(1.0, juce::dontSendNotification);
+		beatFxWetSlider.setValue(0.5, juce::dontSendNotification);
 		beatFxWetSlider.setColour(juce::Slider::thumbColourId, theme);
 		beatFxWetSlider.onValueChange = [this]() {
 			auto& chain = player->getFxChain();
-			if (auto* fx = chain.getActiveProcessor(FxCategory::Beat)) {
+			const int sel = beatFxSelector.getSelectedId();
+			const FxId fxId = sel > 0 ? (FxId) (sel - 1) : chain.getActiveId(FxCategory::Beat);
+			if (auto* fx = chain.getProcessorById(FxCategory::Beat, fxId)) {
 				for (auto& p : fx->getParameters()) {
-					if (p.name == "Wet" || p.name == "Mix") {
+					if (p.id == "wet" || p.name == "Wet" || p.name == "Mix") {
 						p.set(beatFxWetSlider.getValue());
 						break;
 					}
@@ -3147,34 +3153,32 @@ void DeckGUI::buildFxPanels()
 	// ---- Release FX tiles ----------------------------------------------------
 	{
 		auto procs = FxFactory::buildCategory(FxCategory::Release);
-		const int kTiles = 3;
-		releaseFxTiles.reserve(kTiles);
-		for (int slot = 0; slot < kTiles; ++slot) {
+		releaseFxTiles.reserve(procs.size());
+		for (int i = 1; i < (int) procs.size(); ++i) {
+			if (! procs[(size_t) i]->isAvailable()) continue;
+			const FxId fxId = procs[(size_t) i]->getId();
+			const int tileIndex = (int) releaseFxTiles.size();
 			auto tile = std::make_unique<MomentaryFxTile>();
-			int procIdx = slot + 1;
-			juce::String label = "-";
-			if (procIdx < (int) procs.size()) label = procs[procIdx]->getName();
-			tile->setButtonText(label);
+			tile->setButtonText(procs[(size_t) i]->getName());
 			tile->setColour(juce::TextButton::buttonColourId, themeMid);
 			tile->setColour(juce::TextButton::buttonOnColourId, theme.withAlpha(0.85f));
 			tile->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
 			tile->setColour(juce::TextButton::textColourOnId,  juce::Colours::black);
 			tile->setLookAndFeel(&customLookAndFeel);
 
-			tile->onEngageChanged = [this, procIdx](bool engaged) {
+			tile->onEngageChanged = [this, fxId, tileIndex](bool engaged) {
 				if (engaged) {
-					postFxSelect(FxCategory::Release, procIdx);
-					postFxEngaged(FxCategory::Release, true);
-					releaseFxHeldIndex = procIdx;
+					postFxSelectAndEngage(FxCategory::Release, fxId, true);
+					releaseFxHeldIndex = tileIndex;
 				}
 				else {
-					postFxEngaged(FxCategory::Release, false);
+					postFxSelectAndEngage(FxCategory::Release, fxId, false);
 					releaseFxHeldIndex = -1;
 				}
 			};
-			tile->onShowParameters = [this, procIdx]() {
-				postFxSelect(FxCategory::Release, procIdx);
-				showFxParameterModal(FxCategory::Release, releaseFxTiles[(size_t) (procIdx - 1)].get());
+			tile->onShowParameters = [this, fxId, tileIndex]() {
+				if (tileIndex >= 0 && tileIndex < (int) releaseFxTiles.size())
+					showFxParameterModal(FxCategory::Release, fxId, releaseFxTiles[(size_t) tileIndex].get());
 			};
 			transportContainer.addChildComponent(*tile);
 			releaseFxTiles.push_back(std::move(tile));
@@ -3194,7 +3198,20 @@ void DeckGUI::setPadFxControlsVisible(bool visible)
 void DeckGUI::setBeatFxControlsVisible(bool visible)
 {
 	beatFxSelector   .setVisible(visible);
-	beatFxDivisionBox.setVisible(visible);
+	if (visible)
+	{
+		const int sel = beatFxSelector.getSelectedId();
+		const FxId fxId = sel > 0 ? (FxId) (sel - 1) : player->getFxChain().getActiveId(FxCategory::Beat);
+		bool hasBeatDiv = false;
+		if (auto* fx = player->getFxChain().getProcessorById(FxCategory::Beat, fxId))
+			for (const auto& p : fx->getParameters())
+				if (p.isBeatDivision()) { hasBeatDiv = true; break; }
+		beatFxDivisionBox.setVisible(hasBeatDiv);
+	}
+	else
+	{
+		beatFxDivisionBox.setVisible(false);
+	}
 	beatFxOnButton   .setVisible(visible);
 	beatFxWetSlider  .setVisible(visible);
 	beatFxWetLabel   .setVisible(visible);
@@ -3216,34 +3233,46 @@ void DeckGUI::setReleaseFxControlsVisible(bool visible)
  */
 void DeckGUI::refreshFxUi()
 {
+	const FxId activeId = player->getFxChain().getActiveId(FxCategory::Beat);
+	refreshFxUiFor(activeId);
+}
+
+void DeckGUI::refreshFxUiFor(FxId beatFxId)
+{
 	auto& chain = player->getFxChain();
 
-	// Beat FX selector + ON/OFF + wet/division.
-	int beatIdx = chain.getActiveIndex(FxCategory::Beat);
-	if (beatIdx >= 0) beatFxSelector.setSelectedId(beatIdx + 1, juce::dontSendNotification);
-	if (auto* fx = chain.getActiveProcessor(FxCategory::Beat)) {
-		beatFxOnButton.setToggleState(fx->isEngaged(), juce::dontSendNotification);
+	beatFxSelector.setSelectedId((int) beatFxId + 1, juce::dontSendNotification);
+	bool hasBeatDiv = false;
+
+	if (auto* fx = chain.getProcessorById(FxCategory::Beat, beatFxId)) {
+		const bool isActive = (chain.getActiveId(FxCategory::Beat) == beatFxId);
+		if (isActive)
+			beatFxOnButton.setToggleState(fx->isEngaged(), juce::dontSendNotification);
 		for (auto& p : fx->getParameters()) {
-			if (p.name == "Wet" || p.name == "Mix") {
+			if (p.id == "wet" || p.name == "Wet" || p.name == "Mix") {
 				beatFxWetSlider.setValue(p.get(), juce::dontSendNotification);
 			}
-			else if (p.name == "Time") {
+			else if (p.isBeatDivision()) {
+				hasBeatDiv = true;
 				int code = (int) std::round(p.get());
 				if (code >= 0 && code <= 6)
 					beatFxDivisionBox.setSelectedId(code + 1, juce::dontSendNotification);
 			}
 		}
 	}
+
+	// Only show the division box when the Beat FX tab is visible AND the effect uses beat divisions.
+	beatFxDivisionBox.setVisible(cueGridMode == CueGridMode::BeatFx && hasBeatDiv);
 }
 
 //==============================================================================
 
-/** Posts an FxSelect command. UI thread → audio thread via the SPSC fifo. */
-void DeckGUI::postFxSelect(FxCategory cat, int processorIndex)
+/** Posts an FxSelect command addressed by FxId. */
+void DeckGUI::postFxSelect(FxCategory cat, FxId fxId)
 {
 	AudioCommand cmd;
 	cmd.tag = AudioCommand::Tag::FxSelect;
-	cmd.intPayload = (int) cat * 1000 + processorIndex;
+	cmd.intPayload = (int) cat * 1000 + (int) fxId;
 	player->postCommand(cmd);
 }
 
@@ -3256,20 +3285,27 @@ void DeckGUI::postFxEngaged(FxCategory cat, bool engaged)
 	player->postCommand(cmd);
 }
 
+/** Posts a combined select+engage command addressed by FxId. */
+void DeckGUI::postFxSelectAndEngage(FxCategory cat, FxId fxId, bool engaged)
+{
+	AudioCommand cmd;
+	cmd.tag = AudioCommand::Tag::FxSelectAndEngage;
+	cmd.intPayload = (int) cat * 1000 + (int) fxId;
+	cmd.doublePayload = engaged ? 1.0 : 0.0;
+	player->postCommand(cmd);
+}
+
 //==============================================================================
 
 /**
- * Opens the parameter modal for the active processor in the given category.
- *
- * The Save button persists *both* decks' current FX state to disk via the
- * AudioEngine handle. The Reset button only resets parameters of the
- * processor inside the modal (handled inside FxParameterModal).
+ * Opens the parameter modal for the specific FxId (without changing the
+ * currently active effect). Changes auto-save both decks' FX state.
  */
-void DeckGUI::showFxParameterModal(FxCategory cat, juce::Component* anchor)
+void DeckGUI::showFxParameterModal(FxCategory cat, FxId fxId, juce::Component* anchor)
 {
 	auto& chain = player->getFxChain();
-	auto* fx = chain.getActiveProcessor(cat);
-	if (fx == nullptr) return;
+	auto* fx = chain.getProcessorById(cat, fxId);
+	if (fx == nullptr || ! fx->isAvailable()) return;
 
 	auto* engine = audioEngine;
 	auto saveCb = [engine]() {

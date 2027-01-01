@@ -2,6 +2,36 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.20] - 2027-01-01
+
+Plan 14 – Effects (`H12`, `H13`, `H14`, `H15`, `H16`, `M8`, `M27`).
+
+### Added
+- **FX availability & ID-based addressing (`src/core/effects/FxProcessor.h`, `src/core/effects/FxChain.h`, `src/core/effects/AudioCommandFifo.h`, `src/core/audio/DJAudioPlayer.cpp`):**
+  - Added `FxProcessor::isAvailable()` (`StubFx` returns `false`), hiding all 9 unimplemented effects (Sweep, Spiral, Trans, SlipLoop, Pitch, L.C.Echo, Helix, MobSaw, MobTri) while keeping their IDs valid for persisted settings.
+  - Added `FxState` lifecycle (`Off`, `Starting`, `On`, `Tail`), `hasTail()`, `isTailSilent()`, `needsHistory()`, and `setSharedHistory()` on `FxProcessor`.
+  - Added a single shared 8-second stereo history ring buffer in `FxChain` fed continuously even when effects are off.
+  - Added `FxSelectAndEngage` and `FxReset` audio commands and ID-based `FxChain` APIs (`setActiveById`, `setActiveAndEngagedById`, `getActiveId`, `getProcessorById`, `requestResetById`). Unknown or unavailable IDs are ignored instead of clamping to the nearest position.
+  - Added `FxParamFormat` (`Number`, `Percent`, `Milliseconds`, `Seconds`, `Beats`, `Hertz`), stable parameter `id` (`"beat_division"` vs `"time_seconds"`), and `formatValue()` helper in `src/core/effects/FxParameter.h`.
+- **Plan 14 unit tests (`tests/EngineTests.cpp`):**
+  - Added tests for stub hiding (16 active effects, 9 hidden), unknown/unavailable ID ignoring, `BeatFilterFx` ±2 % neutral zone, `ReleaseBackSpinFx` producing sound within the first 10 ms, and `EchoFxBase` additive level + audible tail after release.
+
+### Changed
+- **Click-free FX transitions, tails & buffer safety (`src/core/effects/FxChain.h`, `src/core/effects/FxProcessors.h`):**
+  - Added 7 ms ramp-in/ramp-out for non-tail effects, 20 ms crossfade when switching Beat FX while engaged, and decay tails up to 10 s (or `< -60 dB`) for Echo, Delay, RecordEcho, and Reverb.
+  - Removed whole-buffer `clear()` calls from audio callbacks and resets (`M8`); delay/flanger buffers track `validSamples` and UI resets post an audio-thread reset flag.
+  - Made Echo/Delay/RecordEcho additive (keeps dry at full level instead of dropping 6 dB at wet = 0.5) and reduced Reverb wet gain to match dry level.
+  - Reworked `BeatFilterFx` (`H13`) with ±2 % neutral bypass, logarithmic LP (20 kHz → 80 Hz) / HP (20 Hz → 8 kHz), pre-allocated `wetBuf`, and 15 ms smoothed cutoff frequency.
+  - Reworked `ReleaseBackSpinFx` (`H14`) to read from the shared 8 s history buffer from the first sample, interpolate with `floor + 1`, use fixed per-sample deceleration, and start with a 10 ms forward-to-reverse transition.
+  - Reworked `VinylBrakeFxBase` to read shared history, fade out as speed approaches zero, and spin up over ~150 ms on release.
+- **FX UI, settings & parameter modal (`src/ui/decks/DeckGUI.{h,cpp}`, `src/core/effects/FxSettings.cpp`, `src/ui/settings/FxParameterModal.{h,cpp}`):**
+  - Removed the empty 8th Pad FX tile; populated tiles and Beat FX selector only with available effects addressed by `FxId`.
+  - Sent combined select+engage commands; right-clicking an effect tile opens its parameter modal by ID without changing the active effect.
+  - Synced Beat FX controls to real defaults (wet `0.5`, Echo division `1/2`), hid the division box for effects without beat divisions, and fell back to `None` when a saved effect is unavailable.
+  - Upgraded `FxParameterModal` (`M27`) with formatted values, double-click reset, inline editable value labels, index-based callbacks, and auto-save (removed the manual Save button).
+- **Documentation (`README.md`):**
+  - Updated active effect counts from 28 to 16 (6 Pad, 7 Beat, 3 Release).
+
 ## [0.9.19] - 2027-01-01
 
 Plan 13 – Deck UI and tempo control (`H39`, `M22`, `M25`, `M26`).

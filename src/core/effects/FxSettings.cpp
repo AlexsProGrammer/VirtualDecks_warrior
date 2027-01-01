@@ -107,7 +107,11 @@ namespace FxSettings
 			}
 
 			const int idx = chain.indexOf(cat, (FxId) selId);
-			chain.setActiveIndex(cat, idx);
+			const auto& list = chain.getProcessors(cat);
+			if (idx > 0 && idx < (int) list.size() && list[(size_t) idx]->isAvailable())
+				chain.setActiveById(cat, (FxId) selId);
+			else
+				chain.setActiveById(cat, FxId::None);
 		}
 	}
 

@@ -985,11 +985,17 @@ public:
 	/// match the FxChain inside the player. Safe to call from the message thread.
 	void refreshFxUi();
 
-	/// Posts an FxSelect command for the given category/processor index.
-	void postFxSelect(FxCategory cat, int processorIndex);
+	/// Posts an FxSelect command for the given category/FxId.
+	void postFxSelect(FxCategory cat, FxId fxId);
 
 	/// Posts an FxSetEngaged command for the given category.
 	void postFxEngaged(FxCategory cat, bool engaged);
+
+	/// Posts a combined FxSelectAndEngage command for the given category/FxId.
+	void postFxSelectAndEngage(FxCategory cat, FxId fxId, bool engaged);
+
+	/// Refreshes the Beat FX UI controls to match the given FxId (or active if None).
+	void refreshFxUiFor(FxId beatFxId);
 
 	/// Last BPM pushed via FxSetBpm (avoid spamming the FIFO every timer tick).
 	double lastFxBpmPushed { 0.0 };
@@ -999,8 +1005,8 @@ public:
 	int padFxHeldIndex     { -1 };
 	int releaseFxHeldIndex { -1 };
 
-	/// Opens the parameter modal anchored at the given component's bounds.
-	void showFxParameterModal(FxCategory cat, juce::Component* anchor);
+	/// Opens the parameter modal for a specific FxId without changing the active effect.
+	void showFxParameterModal(FxCategory cat, FxId fxId, juce::Component* anchor);
 
 	/// Per-deck playback queue, shown as a compact widget on the deck strip.
 	std::unique_ptr<DeckQueue> queueWidget;

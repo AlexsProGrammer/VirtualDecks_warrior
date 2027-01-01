@@ -14,6 +14,7 @@
 #include "core/data/SafeFileWriter.h"
 #include "core/data/FileHasher.h"
 #include "core/data/Track.h"
+#include "core/effects/FxChain.h"
 
 using namespace TestHelpers;
 
@@ -1266,6 +1267,150 @@ public:
 			dc.perform(toggle);
 			expect(! player.isKeyLockEnabled());
 			expect(! dc.getState().keyLockOn);
+		}
+
+		beginTest("Plan 14 (H12): unavailable stubs hidden, 16 active effects across 3 slots");
+		{
+			FxChain chain(nullptr);
+			chain.buildSlots();
+			int availPad = 0, availBeat = 0, availRel = 0;
+			int unavailTotal = 0;
+			for (int s = 0; s < FxChain::kNumSlots; ++s)
+			{
+				const auto cat = (FxCategory) s;
+				for (const auto& fx : chain.getProcessors(cat))
+				{
+					if (fx->getId() == FxId::None) continue;
+					if (fx->isAvailable())
+					{
+						if (cat == FxCategory::Pad) ++availPad;
+						else if (cat == FxCategory::Beat) ++availBeat;
+						else if (cat == FxCategory::Release) ++availRel;
+					}
+					else
+					{
+						++unavailTotal;
+					}
+				}
+			}
+			expectEquals(availPad, 6);
+			expectEquals(availBeat, 7);
+			expectEquals(availRel, 3);
+			expectEquals(unavailTotal, 9);
+		}
+
+		beginTest("Plan 14: FxChain ignores unknown and unavailable FxIds");
+		{
+			FxChain chain(nullptr);
+			chain.buildSlots();
+			chain.prepareToPlay(kBlock, kRate);
+			chain.setActiveById(FxCategory::Beat, FxId::BeatEcho);
+			expect(chain.getActiveId(FxCategory::Beat) == FxId::BeatEcho);
+
+			// Unknown ID should be ignored (keep BeatEcho)
+			chain.setActiveById(FxCategory::Beat, (FxId) 9999);
+			expect(chain.getActiveId(FxCategory::Beat) == FxId::BeatEcho);
+
+			// Unavailable stub ID should be ignored
+			chain.setActiveById(FxCategory::Beat, FxId::BeatSpiral);
+			expect(chain.getActiveId(FxCategory::Beat) == FxId::BeatEcho);
+		}
+
+		beginTest("Plan 14 (H13): BeatFilterFx is neutral within centre +-2%");
+		{
+			FxChain chain(nullptr);
+			chain.buildSlots();
+			chain.prepareToPlay(kBlock, kRate);
+			chain.setActiveAndEngagedById(FxCategory::Beat, FxId::BeatFilter, true);
+			auto* filter = chain.getActiveProcessor(FxCategory::Beat);
+			expect(filter != nullptr);
+			filter->getParameters()[1].set(0.50); // exact centre
+
+			juce::AudioBuffer<float> buf(2, kBlock);
+			juce::AudioBuffer<float> ref(2, kBlock);
+			for (int i = 0; i < kBlock; ++i)
+			{
+				const float v = 0.5f * std::sin(2.0f * juce::MathConstants<float>::pi * 440.0f * (float) i / (float) kRate);
+				buf.setSample(0, i, v); buf.setSample(1, i, v);
+				ref.setSample(0, i, v); ref.setSample(1, i, v);
+			}
+			// Process directly to check filter neutral zone independently of ramp
+			filter->process(buf);
+			for (int i = 0; i < kBlock; ++i)
+				expectWithinAbsoluteError(buf.getSample(0, i), ref.getSample(0, i), 1e-6f);
+		}
+
+		beginTest("Plan 14 (H14): BackSpin produces sound within the first 10 ms");
+		{
+			FxChain chain(nullptr);
+			chain.buildSlots();
+			chain.prepareToPlay(kBlock, kRate);
+
+			// Feed 0.5 s of signal into shared history before engaging BackSpin
+			juce::AudioBuffer<float> buf(2, kBlock);
+			const int warmupBlocks = (int) (0.5 * kRate / kBlock);
+			for (int b = 0; b < warmupBlocks; ++b)
+			{
+				for (int i = 0; i < kBlock; ++i)
+				{
+					const float v = 0.5f * std::sin(2.0f * juce::MathConstants<float>::pi * 440.0f * (float) (b * kBlock + i) / (float) kRate);
+					buf.setSample(0, i, v); buf.setSample(1, i, v);
+				}
+				juce::AudioSourceChannelInfo info(&buf, 0, kBlock);
+				chain.processInPlace(info);
+			}
+
+			// Now engage BackSpin while feeding silence and verify output energy in first 10 ms
+			chain.setActiveAndEngagedById(FxCategory::Release, FxId::ReleaseBackSpin, true);
+			buf.clear();
+			const int first10msSamples = juce::jmax(1, (int) (0.010 * kRate));
+			juce::AudioSourceChannelInfo info(&buf, 0, first10msSamples);
+			chain.processInPlace(info);
+
+			float peak = 0.0f;
+			for (int i = 0; i < first10msSamples; ++i)
+				peak = juce::jmax(peak, std::abs(buf.getSample(0, i)));
+			expect(peak > 0.05f);
+		}
+
+		beginTest("Plan 14 (H16): Echo is additive and produces audible tail after release");
+		{
+			FxChain chain(nullptr);
+			chain.buildSlots();
+			chain.prepareToPlay(kBlock, kRate);
+			chain.setBpm(120.0);
+			chain.setActiveAndEngagedById(FxCategory::Beat, FxId::BeatEcho, true);
+
+			juce::AudioBuffer<float> buf(2, kBlock);
+			// First block: dry should remain near full level (no 6 dB drop)
+			for (int i = 0; i < kBlock; ++i)
+			{
+				const float v = 0.5f;
+				buf.setSample(0, i, v); buf.setSample(1, i, v);
+			}
+			juce::AudioSourceChannelInfo info(&buf, 0, kBlock);
+			chain.processInPlace(info);
+			expect(buf.getSample(0, kBlock - 1) > 0.45f);
+
+			// Feed ~0.35 s so delay buffer holds energy (1/2 beat at 120 BPM = 0.25 s)
+			const int fillBlocks = (int) (0.35 * kRate / kBlock);
+			for (int b = 0; b < fillBlocks; ++b)
+			{
+				for (int i = 0; i < kBlock; ++i)
+				{
+					buf.setSample(0, i, 0.5f); buf.setSample(1, i, 0.5f);
+				}
+				chain.processInPlace(info);
+			}
+
+			// Disengage and feed silence; tail should remain audible
+			chain.setActiveAndEngagedById(FxCategory::Beat, FxId::BeatEcho, false);
+			buf.clear();
+			chain.processInPlace(info);
+			float tailPeak = 0.0f;
+			for (int i = 0; i < kBlock; ++i)
+				tailPeak = juce::jmax(tailPeak, std::abs(buf.getSample(0, i)));
+			expect(tailPeak > 0.05f);
 		}
 	}
 };

@@ -8,6 +8,38 @@ namespace
 	constexpr int kHeaderHeight  = 24;
 	constexpr int kFooterHeight  = 28;
 	constexpr int kPadding       = 8;
+
+	double parseParamText(const juce::String& raw, const FxParameter& p)
+	{
+		const auto trimmed = raw.trim().toUpperCase();
+		if (p.format == FxParamFormat::Beats)
+		{
+			for (int i = 0; i <= 6; ++i)
+			{
+				if (trimmed == FxParameter::beatDivisionLabel(i))
+					return (double) i;
+			}
+			return juce::jlimit(p.minValue, p.maxValue, trimmed.getDoubleValue());
+		}
+
+		// Strip common trailing units before parsing
+		juce::String numPart = trimmed;
+		if (numPart.endsWith("%"))
+			return juce::jlimit(p.minValue, p.maxValue, numPart.dropLastCharacters(1).trim().getDoubleValue() / 100.0);
+		if (numPart.endsWith("KHZ"))
+			return juce::jlimit(p.minValue, p.maxValue, numPart.dropLastCharacters(3).trim().getDoubleValue() * 1000.0);
+		if (numPart.endsWith("HZ"))
+			return juce::jlimit(p.minValue, p.maxValue, numPart.dropLastCharacters(2).trim().getDoubleValue());
+		if (numPart.endsWith("MS"))
+			return juce::jlimit(p.minValue, p.maxValue, numPart.dropLastCharacters(2).trim().getDoubleValue());
+		if (numPart.endsWith("S"))
+			return juce::jlimit(p.minValue, p.maxValue, numPart.dropLastCharacters(1).trim().getDoubleValue());
+
+		const double parsed = numPart.getDoubleValue();
+		if (p.format == FxParamFormat::Percent && parsed > p.maxValue && parsed <= 100.0)
+			return juce::jlimit(p.minValue, p.maxValue, parsed / 100.0);
+		return juce::jlimit(p.minValue, p.maxValue, parsed);
+	}
 }
 
 FxParameterModal::FxParameterModal(FxProcessor& processor,
@@ -26,6 +58,7 @@ FxParameterModal::FxParameterModal(FxProcessor& processor,
 	bypassToggle.onClick = [this]
 	{
 		fx.setBypassed(bypassToggle.getToggleState());
+		triggerAutoSave();
 	};
 	addAndMakeVisible(bypassToggle);
 
@@ -36,19 +69,21 @@ FxParameterModal::FxParameterModal(FxProcessor& processor,
 		fx.resetParameters();
 		for (size_t i = 0; i < rows.size() && i < fx.getParameters().size(); ++i)
 		{
-			rows[i].slider->setValue(fx.getParameters()[i].defaultValue,
-			                         juce::sendNotificationSync);
+			const auto& p = fx.getParameters()[i];
+			rows[i].slider->setValue(p.defaultValue, juce::dontSendNotification);
+			rows[i].valueLabel->setText(p.formatValue(p.defaultValue), juce::dontSendNotification);
 		}
+		triggerAutoSave();
 	};
 	addAndMakeVisible(resetButton);
 
-	saveButton.setColour(juce::TextButton::buttonColourId, themeColour.withAlpha(0.6f));
-	saveButton.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
-	saveButton.onClick = [this] { if (saveCallback) saveCallback(); };
-	addAndMakeVisible(saveButton);
-
 	buildControls();
 	setSize(getPreferredWidth(), getPreferredHeight());
+}
+
+void FxParameterModal::triggerAutoSave()
+{
+	if (saveCallback) saveCallback();
 }
 
 void FxParameterModal::buildControls()
@@ -67,37 +102,42 @@ void FxParameterModal::buildControls()
 		addAndMakeVisible(*r.label);
 
 		r.slider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal,
-		                                           juce::Slider::NoTextBox);
-		r.slider->setRange(p.minValue, p.maxValue);
+		                                          juce::Slider::NoTextBox);
+		r.slider->setRange(p.minValue, p.maxValue, p.format == FxParamFormat::Beats ? 1.0 : 0.0);
 		r.slider->setValue(p.get(), juce::dontSendNotification);
+		r.slider->setDoubleClickReturnValue(true, p.defaultValue);
 		r.slider->setColour(juce::Slider::backgroundColourId, UI::bgCard);
 		r.slider->setColour(juce::Slider::trackColourId, themeColour.withAlpha(0.7f));
 		r.slider->setColour(juce::Slider::thumbColourId, themeColour);
 
-		r.valueLabel = std::make_unique<juce::Label>(juce::String(),
-		                                              juce::String(p.get(), 2) + p.unit);
+		r.valueLabel = std::make_unique<juce::Label>(juce::String(), p.formatValue(p.get()));
 		r.valueLabel->setFont(juce::Font(juce::FontOptions(10.0f)));
 		r.valueLabel->setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+		r.valueLabel->setColour(juce::Label::textWhenEditingColourId, juce::Colours::white);
+		r.valueLabel->setColour(juce::Label::backgroundWhenEditingColourId, UI::bgCard);
 		r.valueLabel->setJustificationType(juce::Justification::centredRight);
+		r.valueLabel->setEditable(true, false, false);
 		addAndMakeVisible(*r.valueLabel);
 
-		auto* lbl = r.valueLabel.get();
-		auto* paramPtr = &p;
-		r.slider->onValueChange = [paramPtr, lbl, this]
+		// Capture parameter index directly (no name comparisons).
+		r.slider->onValueChange = [this, i]
 		{
-			// rows[i].slider is the source - find it via the lambda capture chain.
-			// Easier: use the captured paramPtr directly.
-			// Walk our rows to find the matching slider for the value text update.
-			for (auto& row : rows)
-			{
-				if (paramPtr->name == row.label->getText())
-				{
-					paramPtr->set(row.slider->getValue());
-					lbl->setText(juce::String(paramPtr->get(), 2) + paramPtr->unit,
-					             juce::dontSendNotification);
-					return;
-				}
-			}
+			auto& ps = fx.getParameters();
+			if (i >= ps.size() || i >= rows.size()) return;
+			ps[i].set(rows[i].slider->getValue());
+			rows[i].valueLabel->setText(ps[i].formatValue(ps[i].get()), juce::dontSendNotification);
+			triggerAutoSave();
+		};
+
+		r.valueLabel->onTextChange = [this, i]
+		{
+			auto& ps = fx.getParameters();
+			if (i >= ps.size() || i >= rows.size()) return;
+			const double newVal = parseParamText(rows[i].valueLabel->getText(), ps[i]);
+			ps[i].set(newVal);
+			rows[i].slider->setValue(ps[i].get(), juce::dontSendNotification);
+			rows[i].valueLabel->setText(ps[i].formatValue(ps[i].get()), juce::dontSendNotification);
+			triggerAutoSave();
 		};
 
 		addAndMakeVisible(*r.slider);
@@ -130,14 +170,12 @@ void FxParameterModal::resized()
 	for (auto& r : rows)
 	{
 		auto row = area.removeFromTop(kRowHeight);
-		r.label->setBounds(row.removeFromLeft(60));
-		r.valueLabel->setBounds(row.removeFromRight(50));
+		r.label->setBounds(row.removeFromLeft(64));
+		r.valueLabel->setBounds(row.removeFromRight(58));
 		r.slider->setBounds(row);
 	}
 
 	area.removeFromTop(kPadding);
 	auto footer = area.removeFromBottom(kFooterHeight);
-	resetButton.setBounds(footer.removeFromLeft(footer.getWidth() / 2 - 4));
-	footer.removeFromLeft(8);
-	saveButton.setBounds(footer);
+	resetButton.setBounds(footer);
 }

@@ -52,7 +52,7 @@
 
 OtoDecks is a feature-complete desktop DJ application providing two fully independent playback decks with professional-grade mixing capabilities. Built entirely in C++17 using the JUCE audio framework, it is driven by CMake for cross-platform builds.
 
-The application targets DJs and music enthusiasts who want a performable, hardware-free mixing environment with real-time DSP, beat-aware looping, quantized triggering, a 28-effect FX engine, and automatic BPM analysis - all in a single native binary.
+The application targets DJs and music enthusiasts who want a performable, hardware-free mixing environment with real-time DSP, beat-aware looping, quantized triggering, a 16-effect FX engine, and automatic BPM analysis - all in a single native binary.
 
 ---
 
@@ -94,12 +94,12 @@ Fully MIDI-mappable controls for all performance actions. The MIDI input mapping
 
 ### Effects (FX Chain)
 
-Each deck carries a **3-slot ordered effects engine** (`FxChain`): Pad → Beat → Release. All 28 effect processors are pre-allocated before audio starts; the audio thread never allocates memory.
+Each deck carries a **3-slot ordered effects engine** (`FxChain`): Pad → Beat → Release. All 16 active effect processors are pre-allocated before audio starts; the audio thread never allocates memory.
 
 | Category | Effects |
 |---|---|
-| **Pad FX** (7) | Roll, Sweep, Flanger, VinylBrake, Echo, Reverb, RecordEcho |
-| **Beat FX** (14) | Delay, Echo, Spiral, Reverb, Trans, Filter, Flanger, Phaser, SlipLoop, Roll, Pitch, LowCutEcho, Helix, MobiusSaw, MobiusTri |
+| **Pad FX** (6) | Roll, Flanger, VinylBrake, Echo, Reverb, RecordEcho |
+| **Beat FX** (7) | Delay, Echo, Reverb, Filter, Flanger, Phaser, Roll |
 | **Release FX** (3) | VinylBrake, RecordEcho, BackSpin |
 
 - **Pad FX** - momentary (hold to engage, release to disengage)
@@ -236,8 +236,8 @@ VirtualDecksApplication  (juce::JUCEApplication)
          │         ├── Loop       (IN/OUT/RELOOP/×½/×2/CLR)
          │         ├── Quantize   (subdivision selector)
          │         ├── Sync       (master/slave, ×½/×1/×2, phase snap)
-         │         ├── Pad FX    (7 momentary tiles)
-         │         ├── Beat FX   (14 latched tiles)
+         │         ├── Pad FX    (6 momentary tiles)
+         │         ├── Beat FX   (7 selectable effects)
          │         └── Release FX (3 momentary tiles)
          └── CrossFader slider            - master cross-fade
 ```
