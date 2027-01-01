@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(juceDjApp VERSION 0.9.7 LANGUAGES C CXX)
+project(juceDjApp VERSION 0.9.8 LANGUAGES C CXX)
 
 # Use modern C++ by default
 set(CMAKE_CXX_STANDARD 17)
@@ -27,57 +27,37 @@ if(CMAKE_EXPORT_COMPILE_COMMANDS)
     set(CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
 endif()
 
-# Prefer SDL2 system includes; fall back to SDL1 if only available.
-# Use target include directories later so ordering doesn't globally shadow SDL2.
-# (We will attach these to the `juceDjApp` target after it's created.)
-
-# Fetch JUCE, taglib and xwax the same way as the original repo so dependencies
-# like utf8cpp are provided automatically.
+# Fetch JUCE and taglib dependencies via FetchContent (or local lib/ overrides
+# for offline builds).
 include(FetchContent)
 
 set(FETCHCONTENT_QUIET OFF)
 
 if (EXISTS "${CMAKE_SOURCE_DIR}/lib/JUCE/CMakeLists.txt")
+    message(STATUS "Using local offline JUCE from ${CMAKE_SOURCE_DIR}/lib/JUCE")
     FetchContent_Declare(
         JUCE
-        SOURCE_DIR "${CMAKE_SOURCE_DIR}/lib/JUCE"
-        FIND_PACKAGE_ARGS 7.0.3 GLOBAL)
+        SOURCE_DIR "${CMAKE_SOURCE_DIR}/lib/JUCE")
 else()
     FetchContent_Declare(
         JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG origin/master
-        GIT_SHALLOW OFF
-        FIND_PACKAGE_ARGS 7.0.3 GLOBAL)
+        GIT_TAG        ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a) # 9.0.7
 endif()
 
 if (EXISTS "${CMAKE_SOURCE_DIR}/lib/taglib/CMakeLists.txt")
+    message(STATUS "Using local offline taglib from ${CMAKE_SOURCE_DIR}/lib/taglib")
     FetchContent_Declare(
         taglib
-        SOURCE_DIR "${CMAKE_SOURCE_DIR}/lib/taglib"
-        FIND_PACKAGE_ARGS 1.0.0 GLOBAL)
+        SOURCE_DIR "${CMAKE_SOURCE_DIR}/lib/taglib")
 else()
     FetchContent_Declare(
         taglib
         GIT_REPOSITORY https://github.com/taglib/taglib.git
-        GIT_TAG origin/master
-        GIT_SHALLOW ON)
+        GIT_TAG        016379cdfc04346686d0d97293ce4b08308233c8) # v2.3.2
 endif()
 
-if (EXISTS "${CMAKE_SOURCE_DIR}/lib/xwax/Makefile")
-    FetchContent_Declare(
-        xwax
-        SOURCE_DIR "${CMAKE_SOURCE_DIR}/lib/xwax"
-        FIND_PACKAGE_ARGS 1.0.0 GLOBAL)
-else()
-    FetchContent_Declare(
-        xwax
-        GIT_REPOSITORY https://github.com/xwax/xwax.git
-        GIT_TAG origin/master
-        GIT_SHALLOW ON)
-endif()
-
-FetchContent_MakeAvailable(JUCE taglib xwax)
+FetchContent_MakeAvailable(JUCE taglib)
 
 juce_add_gui_app(juceDjApp
     PRODUCT_NAME "VirtualDecks"
@@ -85,10 +65,8 @@ juce_add_gui_app(juceDjApp
     COMPANY_COPYRIGHT "Copyright (c) 2025 Pro-Grammer"
     COMPANY_WEBSITE "https://pro-grammer.de"
     COMPANY_EMAIL "info@pro-grammer.de"
-    VERSION "0.9.7"
-    ICON_BIG "${CMAKE_SOURCE_DIR}/assets/logo.png"
-    MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "VirtualDecks requires microphone access for audio.")
+    VERSION "0.9.8"
+    ICON_BIG "${CMAKE_SOURCE_DIR}/assets/logo.png")
 
 # Generate the JUCE aggregated header for the top-level app target so
 # `#include <JuceHeader.h>` resolves from sources under `src/`
@@ -181,59 +159,15 @@ if(taglib_POPULATED)
     target_include_directories(juceDjApp PRIVATE ${tag_dirs} "${taglib_SOURCE_DIR}/taglib")
 endif()
 
-# Prefer SDL2 headers for xwax; fall back to SDL1 if SDL2 is not available.
-if(EXISTS "/usr/include/SDL2")
-    target_include_directories(juceDjApp PRIVATE "/usr/include/SDL2")
-elseif(EXISTS "/usr/include/SDL")
-    target_include_directories(juceDjApp PRIVATE "/usr/include/SDL")
-endif()
-
-# Add xwax source/include directories so its local headers (tests/*.h, etc.) resolve.
-
-# Detect GTK (for JUCE GUI on Linux) via pkg-config and add include/link flags.
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
-    pkg_check_modules(GTK3 QUIET gtk+-3.0)
-endif()
-
-if(GTK3_INCLUDE_DIRS)
-    target_include_directories(juceDjApp PRIVATE ${GTK3_INCLUDE_DIRS})
-endif()
-
-if(GTK3_LIBRARIES)
-    target_link_libraries(juceDjApp PRIVATE ${GTK3_LIBRARIES})
-endif()
-
-if(GTK3_CFLAGS_OTHER)
-    target_compile_options(juceDjApp PRIVATE ${GTK3_CFLAGS_OTHER})
-endif()
-
-# Detect WebKit2 (used by juce_gui_extra) and add include/link flags.
-if(PkgConfig_FOUND)
-    pkg_check_modules(WEBKIT2 QUIET webkit2gtk-4.1)
-endif()
-
-if(WEBKIT2_INCLUDE_DIRS)
-    target_include_directories(juceDjApp PRIVATE ${WEBKIT2_INCLUDE_DIRS})
-endif()
-
-if(WEBKIT2_LIBRARIES)
-    target_link_libraries(juceDjApp PRIVATE ${WEBKIT2_LIBRARIES})
-endif()
-
-if(WEBKIT2_CFLAGS_OTHER)
-    target_compile_options(juceDjApp PRIVATE ${WEBKIT2_CFLAGS_OTHER})
-endif()
-
-# Link libcurl if available (used by JUCE network/curl symbols)
-find_package(CURL QUIET)
-if(CURL_FOUND)
-    target_link_libraries(juceDjApp PRIVATE CURL::libcurl)
-endif()
+target_compile_definitions(juceDjApp PRIVATE
+    JUCE_USE_MP3AUDIOFORMAT=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0)
 
 # Enable JACK audio backend so JUCE can enumerate PipeWire/JACK sinks.
 # On modern Linux, pipewire-jack provides this and exposes individual device
 # sinks (Headphones, Speakers, etc.) that are invisible through raw ALSA.
+find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
     pkg_check_modules(JACK QUIET jack)
 endif()
@@ -255,7 +189,7 @@ if(WIN32)
     # Windows NSIS installer configuration
     set(CPACK_GENERATOR "NSIS")
     set(CPACK_PACKAGE_NAME "VirtualDecks")
-    set(CPACK_PACKAGE_VERSION "0.9.7")
+    set(CPACK_PACKAGE_VERSION "0.9.8")
     set(CPACK_PACKAGE_VENDOR "Pro-Grammer")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "VirtualDecks - Cross-platform DJ application")
     set(CPACK_PACKAGE_INSTALL_DIRECTORY "VirtualDecks")
@@ -309,4 +243,10 @@ elseif(UNIX AND NOT APPLE)
     install(TARGETS juceDjApp
         RUNTIME DESTINATION bin
         COMPONENT applications)
+endif()
+
+option(VD_BUILD_TESTS "Build the automated tests" OFF)
+if(VD_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

@@ -1,9 +1,6 @@
 
 #include "DJAudioPlayer.h"
 #include <chrono>
-#include <fileref.h>
-#include <tag.h>
-#include <tpropertymap.h>
 
 //============================================================================== 
 

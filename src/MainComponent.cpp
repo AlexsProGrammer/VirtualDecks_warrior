@@ -44,17 +44,7 @@ MainComponent::MainComponent()
 		}
 	};
 
-	// Some platforms require permissions to open input channels so request that here
-	if (juce::RuntimePermissions::isRequired(juce::RuntimePermissions::recordAudio)
-		&& !juce::RuntimePermissions::isGranted(juce::RuntimePermissions::recordAudio))
-	{
-		juce::RuntimePermissions::request(juce::RuntimePermissions::recordAudio,
-			[&](bool granted) { initAudio(); });
-	}
-	else
-	{
-		initAudio();
-	}
+	initAudio();
 
 
 	addAndMakeVisible(deckGUI1);

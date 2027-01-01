@@ -16,6 +16,7 @@ lib/xwax/
 
 
 build/
+build-tests/
 build-tsan/
 
 package/

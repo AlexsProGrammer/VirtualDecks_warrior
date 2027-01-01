@@ -98,10 +98,8 @@ else()
         COMPANY_COPYRIGHT "Copyright (c) 2025 Pro-Grammer"
         COMPANY_WEBSITE "https://pro-grammer.de"
         COMPANY_EMAIL "info@pro-grammer.de"
-        VERSION "0.9.7"
+        VERSION "0.9.8"
         ICON_BIG "${CMAKE_SOURCE_DIR}/assets/logo.png"
-        MICROPHONE_PERMISSION_ENABLED TRUE
-        MICROPHONE_PERMISSION_TEXT "VirtualLooper requires microphone access for audio recording."
     )
 
     target_compile_features(JUCELoopStation PUBLIC cxx_std_17)
