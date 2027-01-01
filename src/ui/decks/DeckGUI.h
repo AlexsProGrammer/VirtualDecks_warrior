@@ -12,6 +12,8 @@
 #include "../../core/data/Library.h"
 #include "../../core/data/TrackDataCache.h"
 #include "../../core/analysis/BeatSyncManager.h"
+#include "../../core/control/ActionDispatcher.h"
+#include "../../core/control/DeckController.h"
 #include "../../core/effects/FxIds.h"
 #include "DeckQueue.h"
 #include "../../utilities/IconTabButton.h"
@@ -124,6 +126,22 @@ public:
 	/// Update a chain button's visual state (locked = closed chain, unlocked = open chain).
 	/// Safe to call from any thread; button visual updates on message thread.
 	void setChainButtonState(int band, bool locked);
+
+	/// Wire the shared ActionDispatcher so UI controls and MIDI share one path.
+	void setActionDispatcher(Control::ActionDispatcher* dispatcher);
+
+	/// Access the deck's non-UI controller.
+	Control::DeckController&       getController()       noexcept { return deckController; }
+	const Control::DeckController& getController() const noexcept { return deckController; }
+
+	/// Dispatch an action through the shared ActionDispatcher (or directly to DeckController).
+	void dispatchAction(const Control::Action& action);
+
+	/// Update the speed slider visually without firing sliderValueChanged.
+	void setSpeedSliderSilently(double speedRatio);
+
+	/// Return the current unified deck state snapshot.
+	Control::DeckState getDeckState() const;
 
 	/// Trigger the deck's play/pause transport from external code.
 	void triggerPlayStop();
@@ -447,17 +465,20 @@ public:
 	/// Vector of juce::TextButton pointers for cue buttons
 	std::vector<juce::TextButton*> cues;
 
-	/// Map of juce::TextButton pointers to std::pair of double and floats. Maps cue buttons to a pair containing double for audio position and float for hue colour of cue button.
-	std::map<juce::TextButton*, std::pair<double, float>> cueTargets;
+	/// Pure non-UI controller owning transport state, hot cues, loops, tempo, EQ.
+	Control::DeckController deckController{ deckIndex, player, audioEngine };
+
+	/// Shared action dispatcher (owned by MainComponent). Nullable for standalone tests.
+	Control::ActionDispatcher* actionDispatcher = nullptr;
+
+	/// Last rendered play-button state (so timer only updates when changed).
+	bool lastRenderedPlaying = false;
 
 	/// Previous audio player position used to compare to the current player position.
 	double prevPlayerPos;
 
 	/// Determines if the player can continue playing
 	bool canContinue = true;
-
-	/// Determines if the deck playing mode.
-	bool modeIsPlaying = false;
 
 	/// Determines the WaveformDisplay object being dragged in displays vector.
 	int draggedIndex;

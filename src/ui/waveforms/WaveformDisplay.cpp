@@ -94,14 +94,14 @@ void WaveformDisplay::setPositionRelative(double pos) {
  * the cue positions and cue colours.
  *
  */
-void WaveformDisplay::setCuePoints(std::map<juce::TextButton*, std::pair<double, float>>& _cueTargets) {
+void WaveformDisplay::setCuePoints(const std::array<Control::CuePoint, 6>& cues) {
 	cueTargets.clear();
-	std::map<juce::TextButton*, std::pair<double, float>>::iterator it;
-	for (it = _cueTargets.begin(); it != _cueTargets.end(); it++)
+	for (const auto& cue : cues)
 	{
-		cueTargets.push_back(&(it->second));
+		if (cue.isSet())
+			cueTargets.push_back(cue);
 	}
-	DBG("cueTargets size" << cueTargets.size());
+	repaint();
 };
 
 /**
@@ -309,9 +309,9 @@ void WaveformDisplay::paint(juce::Graphics& g)
 			g.drawRect(prevX, 0, 1, getHeight());
 		}
 
-		for (auto i = 0; i < cueTargets.size(); ++i) {
-			g.setColour(juce::Colour::fromHSL(static_cast<float>(cueTargets[i]->second), 1.0f, 0.5f, 1.0f));
-			g.drawRect(cueTargets[i]->first * getWidth(), 0, 1, getHeight());
+		for (const auto& cue : cueTargets) {
+			g.setColour(juce::Colour::fromHSL(cue.hue, 1.0f, 0.5f, 1.0f));
+			g.drawRect(cue.relativePos * getWidth(), 0, 1, getHeight());
 		}
 
 		// Draw dedicated transport CUE marker (amber line + top flag)

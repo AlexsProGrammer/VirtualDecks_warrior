@@ -26,6 +26,51 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	if (audioEngine != nullptr)
 		audioEngine->addListener(this);
 
+	// Wire non-UI DeckController callbacks.
+	deckController.onSaveHotCues = [this]() {
+		juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
+	};
+	deckController.onHotCuesChanged = [this]() {
+		const auto& hc = deckController.getHotCues();
+		waveformDisplay.setCuePoints(hc);
+		if (zoomedDisplay != nullptr)
+			zoomedDisplay->setCuePoints(hc);
+		updateCueButtons();
+	};
+	deckController.onCuePointChanged = [this]() {
+		transportCuePos = deckController.getTransportCuePos();
+		transportCuePreviewing = deckController.isCuePreviewing();
+		transportCuePreviewActive = transportCuePreviewing;
+		updateCuePointBtn();
+		updateTransportCueDisplays();
+	};
+	deckController.queryIsSynced = [this]() {
+		return syncManager != nullptr && syncManager->isSynced(deckIndex);
+	};
+	deckController.queryIsMaster = [this]() {
+		return syncManager != nullptr && syncManager->isMaster(deckIndex);
+	};
+	deckController.onDisengageSync = [this]() {
+		if (syncManager != nullptr && syncManager->isSynced(deckIndex))
+			syncManager->disengageSync(deckIndex);
+	};
+	deckController.onTempoChanged = [this](int, double ratio) {
+		setSpeedSliderSilently(ratio);
+		const BeatGrid& grid = player->getBeatGrid();
+		for (auto* display : displays)
+			display->setBeatGrid(grid.bpm, grid.gridOffsetSecs, ratio);
+	};
+	deckController.hasQueuedTrack = [this]() {
+		return queueWidget != nullptr && ! queueWidget->isEmpty();
+	};
+	deckController.onAutoAdvance = [this]() {
+		if (queueWidget != nullptr && ! queueWidget->isEmpty()) {
+			auto next = queueWidget->popFront();
+			if (next.url.toString(false).isNotEmpty())
+				loadDeck(next);
+		}
+	};
+
 	formatManager = &formatManagerToUse;
 
 	// Phase 2 - Register structural layout containers. Bounds are set in Phase 3 (resized()).
@@ -920,59 +965,12 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 	if (button == &highChainBtn && onChainButtonClicked) { onChainButtonClicked(2); return; }
 
 	if (button == &playButton) {
-		DBG("MainComponent::buttonClicked: They clicked the play button");
-		double interval = getQuantizeIntervalSecs();
-		if (interval > 0.0 && player->isLoaded()) {
-			// Cancel if play button already pending
-			if (pendingAction.isValid() && pendingAction.srcButton == &playButton) {
-				clearPendingAction();
-				// Restore toggle state (button auto-toggled, undo it)
-				playButton.setToggleState(modeIsPlaying, juce::NotificationType::dontSendNotification);
-				return;
-			}
-			// Arm pending play/stop
-			bool intendToStart = !modeIsPlaying; // what user wants after toggle
-			auto ptype = intendToStart ? PendingQuantizeAction::Type::PlayStart
-			                           : PendingQuantizeAction::Type::PlayStop;
-
-			if (pendingAction.isValid())
-				clearPendingAction();
-
-			double currentSecs = player->getPositionRelative() * player->getLengthInSeconds();
-			double nextBoundary = getNextQuantizeBoundarySecs(currentSecs);
-			double sr = juce::jmax(0.0001, player->getSpeedRatio());
-			double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
-			double fireAt = now + (nextBoundary - currentSecs) / sr;
-
-			pendingAction.type = ptype;
-			pendingAction.fireAtRealTime = fireAt;
-			pendingAction.srcButton = &playButton;
-			playButton.setColour(juce::DrawableButton::backgroundColourId,
-				UI::accentWarning.withAlpha(0.7f));
-			// Undo the auto-toggle - keep current state until fire
-			playButton.setToggleState(modeIsPlaying, juce::NotificationType::dontSendNotification);
-			return;
-		}
-		// Non-quantized: immediate
-		if (transportCuePreviewing && ! modeIsPlaying)
-		{
-			// Pressing Play while CUE is held: keep playing after release (H37).
-			transportCuePreviewing = false;
-			transportCuePreviewActive = false;
-			modeIsPlaying = true;
-			playButton.setButtonStyle(juce::DrawableButton::ButtonStyle::ImageFitted);
-			playButton.setToggleState(true, juce::NotificationType::dontSendNotification);
-			if (onCuePreviewStop)
-				onCuePreviewStop(deckIndex);
-			updateCuePointBtn();
-			return;
-		}
-		modeIsPlaying = !modeIsPlaying;
-		playButton.setButtonStyle(juce::DrawableButton::ButtonStyle::ImageFitted);
-		if (modeIsPlaying)
-			player->start();
-		else
-			player->stop();
+		Control::Action a;
+		a.id = Control::ActionId::PlayPause;
+		a.deck = deckIndex;
+		dispatchAction(a);
+		const auto state = deckController.getState();
+		playButton.setToggleState(state.shouldShowPlaying(), juce::NotificationType::dontSendNotification);
 		return;
 	}
 
@@ -1236,29 +1234,36 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		}
 	}
 
-	// Beat jump buttons (quantized)
-	if (button == &jumpBackward16Btn) queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpBackward16Btn, -16);
-	if (button == &jumpBackward8Btn)  queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpBackward8Btn, -8);
-	if (button == &jumpBackward4Btn)  queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpBackward4Btn, -4);
-	if (button == &jumpBackward1Btn)  queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpBackward1Btn, -1);
-	if (button == &jumpForward1Btn)   queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpForward1Btn, 1);
-	if (button == &jumpForward4Btn)   queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpForward4Btn, 4);
-	if (button == &jumpForward8Btn)   queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpForward8Btn, 8);
-	if (button == &jumpForward16Btn)  queueOrExecute(PendingQuantizeAction::Type::BeatJump, &jumpForward16Btn, 16);
+	// Beat jump buttons (quantized through DeckController)
+	auto dispatchJump = [this](int beats) {
+		Control::Action a;
+		a.id = Control::ActionId::BeatJump;
+		a.deck = deckIndex;
+		a.index = beats;
+		dispatchAction(a);
+	};
+	if (button == &jumpBackward16Btn) dispatchJump(-16);
+	if (button == &jumpBackward8Btn)  dispatchJump(-8);
+	if (button == &jumpBackward4Btn)  dispatchJump(-4);
+	if (button == &jumpBackward1Btn)  dispatchJump(-1);
+	if (button == &jumpForward1Btn)   dispatchJump(1);
+	if (button == &jumpForward4Btn)   dispatchJump(4);
+	if (button == &jumpForward8Btn)   dispatchJump(8);
+	if (button == &jumpForward16Btn)  dispatchJump(16);
 
-	// Loop buttons (quantized except reloop and clear)
-	if (button == &loopInBtn)     queueOrExecute(PendingQuantizeAction::Type::LoopIn, &loopInBtn);
-	if (button == &loopOutBtn)    queueOrExecute(PendingQuantizeAction::Type::LoopOut, &loopOutBtn);
-	if (button == &reloopBtn) {
-		player->toggleReloop();
-		juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
-	}
-	if (button == &loopHalveBtn)  queueOrExecute(PendingQuantizeAction::Type::LoopHalve, &loopHalveBtn);
-	if (button == &loopDoubleBtn) queueOrExecute(PendingQuantizeAction::Type::LoopDouble, &loopDoubleBtn);
-	if (button == &loopClearBtn) {
-		player->clearLoop();
-		juce::MessageManager::callAsync([this] { saveHotCuesToCache(); });
-	}
+	// Loop buttons (routed through shared ActionDispatcher / DeckController)
+	auto dispatchSimple = [this](Control::ActionId id) {
+		Control::Action a;
+		a.id = id;
+		a.deck = deckIndex;
+		dispatchAction(a);
+	};
+	if (button == &loopInBtn)     dispatchSimple(Control::ActionId::LoopIn);
+	if (button == &loopOutBtn)    dispatchSimple(Control::ActionId::LoopOut);
+	if (button == &reloopBtn)     dispatchSimple(Control::ActionId::Reloop);
+	if (button == &loopHalveBtn)  dispatchSimple(Control::ActionId::LoopHalve);
+	if (button == &loopDoubleBtn) dispatchSimple(Control::ActionId::LoopDouble);
+	if (button == &loopClearBtn)  dispatchSimple(Control::ActionId::LoopClear);
 
 	// Grid control buttons
 	if (button == &gridNudgeLeftBtn) {
@@ -1320,29 +1325,20 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 				auto btnScreenBounds = thisButton->getScreenBounds();
 				auto localClick = clickPos - btnScreenBounds.getPosition().toFloat();
 
+				const int cueIdx = static_cast<int>(i);
+				const bool hasCue = (cueIdx >= 0 && cueIdx < Control::DeckController::kNumHotCues)
+				                 && deckController.getHotCues()[cueIdx].isSet();
+
 				// Check if "x" area was clicked (top-right 14x14)
-				bool xClicked = cueTargets.find(thisButton) != cueTargets.end() &&
+				bool xClicked = hasCue &&
 					localClick.getX() > thisButton->getWidth() - 14 &&
 					localClick.getY() < 14;
 
-				if (xClicked) {
-					// Remove is always immediate
-					cueTargets.erase(thisButton);
-					waveformDisplay.setCuePoints(cueTargets);
-					zoomedDisplay->setCuePoints(cueTargets);
-					saveHotCuesToCache();
-				}
-				else if (cueTargets.find(thisButton) != cueTargets.end()) {
-					// Jump to cue (quantized)
-					queueOrExecute(PendingQuantizeAction::Type::HotCueJump, thisButton,
-						0, cueTargets[thisButton].first, -1.0, 0.0f, thisButton);
-				}
-				else {
-					// Set cue (quantized) - capture position now
-					float hue = static_cast<float>(rand()) / static_cast<float>(RAND_MAX);
-					queueOrExecute(PendingQuantizeAction::Type::HotCueSet, thisButton,
-						0, -1.0, player->getPositionRelative(), hue, thisButton);
-				}
+				Control::Action a;
+				a.deck  = deckIndex;
+				a.index = cueIdx;
+				a.id    = xClicked ? Control::ActionId::HotCueClear : Control::ActionId::HotCue;
+				dispatchAction(a);
 			}
 		}
 	}
@@ -1408,9 +1404,9 @@ void DeckGUI::mouseDown(const juce::MouseEvent& event) {
 	if (!player->isLoaded())
 		return;
 
-	for (auto& cue : cues) {
-		if (source == cue) {
-			bool hasCue = cueTargets.find(cue) != cueTargets.end();
+	for (int i = 0; i < (int)cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
+		if (source == cues[i]) {
+			const bool hasCue = deckController.getHotCues()[i].isSet();
 
 			juce::PopupMenu menu;
 			menu.addItem(1, "Set Cue Here");
@@ -1418,21 +1414,25 @@ void DeckGUI::mouseDown(const juce::MouseEvent& event) {
 			menu.addItem(3, "Remove Cue", hasCue);
 
 			menu.showMenuAsync(juce::PopupMenu::Options(),
-				[this, cue](int result) {
+				[this, i](int result) {
 					if (result == 1) {
-						float hue = static_cast<float>(rand()) / static_cast<float>(RAND_MAX);
-						queueOrExecute(PendingQuantizeAction::Type::HotCueSet, cue,
-							0, -1.0, player->getPositionRelative(), hue, cue);
+						const float hue = static_cast<float>(rand()) / static_cast<float>(RAND_MAX);
+						deckController.setHotCueValue(i, player->getPositionRelative(), hue);
+						saveHotCuesToCache();
 					}
 					else if (result == 2) {
-						queueOrExecute(PendingQuantizeAction::Type::HotCueJump, cue,
-							0, cueTargets[cue].first, -1.0, 0.0f, cue);
+						Control::Action a;
+						a.id = Control::ActionId::HotCue;
+						a.deck = deckIndex;
+						a.index = i;
+						dispatchAction(a);
 					}
 					else if (result == 3) {
-						cueTargets.erase(cue);
-						waveformDisplay.setCuePoints(cueTargets);
-						zoomedDisplay->setCuePoints(cueTargets);
-						saveHotCuesToCache();
+						Control::Action a;
+						a.id = Control::ActionId::HotCueClear;
+						a.deck = deckIndex;
+						a.index = i;
+						dispatchAction(a);
 					}
 				});
 			break;
@@ -1453,43 +1453,39 @@ void DeckGUI::mouseDown(const juce::MouseEvent& event) {
 void DeckGUI::sliderValueChanged(juce::Slider* slider) {
 
 	if (slider == &speedSlider) {
-		DBG("MainComponent::sliderValueChanged: They change the speed slider " << slider->getValue());
-		// Capture the user's intended value before any side-effects can overwrite it.
-		double userSpeed = slider->getValue();
-		// User-initiated speed change while synced - break sync. (Programmatic
-		// updates from BeatSyncManager use dontSendNotification, so this path
-		// only triggers from real user input or the right-click reset.)
-		if (syncManager != nullptr && syncManager->isSynced(deckIndex)) {
-			syncManager->disengageSync(deckIndex);
-			// syncStateChanged() stamped the OLD sync ratio onto the slider;
-			// restore the user's intended value now that the player speed is correct.
-			if (std::abs(speedSlider.getValue() - userSpeed) > 1e-4)
-				speedSlider.setValue(userSpeed, juce::dontSendNotification);
-		}
-		player->setSpeed(userSpeed);
-		// Immediately propagate new speed to waveform displays for live visual feedback
-		const BeatGrid& grid = player->getBeatGrid();
-		for (auto* display : displays)
-			display->setBeatGrid(grid.bpm, grid.gridOffsetSecs, userSpeed);
+		Control::Action a;
+		a.id    = Control::ActionId::Tempo;
+		a.deck  = deckIndex;
+		a.value = Control::tempoToNormalized(slider->getValue());
+		dispatchAction(a);
 	}
 
 	if (slider == &lowBandFilter) {
-		DBG("MainComponent::sliderValueChanged: They change the LB slider " << slider->getValue());
-		player->setLBFilter(slider->getValue());
+		Control::Action a;
+		a.id    = Control::ActionId::EqLow;
+		a.deck  = deckIndex;
+		a.value = Control::eqToNormalized(slider->getValue());
+		dispatchAction(a);
 		if (!suppressChainCallback && onFilterValueChanged)
 			onFilterValueChanged(0, slider->getValue());
 	}
 
 	if (slider == &midBandFilter) {
-		DBG("MainComponent::sliderValueChanged: They change the MB slider " << slider->getValue());
-		player->setMBFilter(slider->getValue());
+		Control::Action a;
+		a.id    = Control::ActionId::EqMid;
+		a.deck  = deckIndex;
+		a.value = Control::eqToNormalized(slider->getValue());
+		dispatchAction(a);
 		if (!suppressChainCallback && onFilterValueChanged)
 			onFilterValueChanged(1, slider->getValue());
 	}
 
 	if (slider == &highBandFilter) {
-		DBG("MainComponent::sliderValueChanged: They change the HB slider " << slider->getValue());
-		player->setHBFilter(slider->getValue());
+		Control::Action a;
+		a.id    = Control::ActionId::EqHigh;
+		a.deck  = deckIndex;
+		a.value = Control::eqToNormalized(slider->getValue());
+		dispatchAction(a);
 		if (!suppressChainCallback && onFilterValueChanged)
 			onFilterValueChanged(2, slider->getValue());
 	}
@@ -1589,8 +1585,7 @@ void DeckGUI::timerCallback() {
 				prevPlayerPos = pos;
 			}
 			else if (canContinue == false && !(displays[i]->isSliderDragged()) && draggedIndex == i) {
-				DBG("YESSSS " << (displays[i]->isSliderDragged() ? "true" : "false"));
-				if (modeIsPlaying)
+				if (deckController.getState().isPlaying())
 					player->start();
 				else
 					player->stop();
@@ -1662,25 +1657,15 @@ void DeckGUI::timerCallback() {
 	// Keep cue point button state in sync
 	updateCuePointBtn();
 
-	// Fire pending quantize action if its time has arrived
-	if (pendingAction.isValid()) {
-		double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
-		if (now >= pendingAction.fireAtRealTime)
-			executePendingAction();
-	}
+	// Single 30 Hz controller tick (quantized actions + end-of-track auto-advance).
+	deckController.tick();
 
-	// Auto-advance: if the deck was playing and just finished a track, pop the
-	// queue and load the next entry. Heuristic: position has hit ~end and the
-	// transport stopped on its own. Keep modeIsPlaying = true so finishLoadDeck
-	// auto-plays the next track.
-	if (queueWidget != nullptr && !queueWidget->isEmpty() && modeIsPlaying
-	    && player->getLoadingState() != DJAudioPlayer::LoadingState::Loading) {
-		double pos = player->getPositionRelative();
-		if (pos >= 0.9995 && !player->isPlaying()) {
-			auto next = queueWidget->popFront();
-			if (next.url.toString(false).isNotEmpty())
-				loadDeck(next);
-		}
+	// Read unified DeckState once and update play button only when changed.
+	const auto deckState = deckController.getState();
+	const bool showPlaying = deckState.shouldShowPlaying();
+	if (showPlaying != lastRenderedPlaying) {
+		lastRenderedPlaying = showPlaying;
+		playButton.setToggleState(showPlaying, juce::NotificationType::dontSendNotification);
 	}
 }
 
@@ -1688,23 +1673,24 @@ void DeckGUI::timerCallback() {
 
 void DeckGUI::updateCueButtons()
 {
-	for (auto& cue : cues) {
-		juce::TextButton* thisButton = cue;
-		bool hasCue = cueTargets.find(thisButton) != cueTargets.end();
+	const auto& hc = deckController.getHotCues();
+	for (int i = 0; i < (int)cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
+		juce::TextButton* thisButton = cues[i];
+		const bool hasCue = hc[i].isSet();
 
-		if (pendingAction.isValid() && pendingAction.srcButton == thisButton) {
+		if (deckController.isActionPending(Control::ActionId::HotCue, i)) {
 			// Keep orange - don't override
 		}
 		else if (hasCue && flash) {
 			thisButton->setColour(juce::TextButton::ColourIds::buttonColourId,
-				juce::Colour::fromHSL(cueTargets[thisButton].second, 1.0f, 0.5f, 1.0f));
+				juce::Colour::fromHSL(hc[i].hue, 1.0f, 0.5f, 1.0f));
 		}
 		else {
 			thisButton->setColour(juce::TextButton::ColourIds::buttonColourId, UI::bgRoot);
 		}
 
 		if (hasCue) {
-			double cueSeconds = cueTargets[thisButton].first * player->getLengthInSeconds();
+			double cueSeconds = hc[i].relativePos * player->getLengthInSeconds();
 			std::string timeStr = track::getLengthString(cueSeconds);
 			thisButton->setButtonText(juce::String(timeStr) + "  x");
 		}
@@ -1776,9 +1762,10 @@ void DeckGUI::finishLoadDeck() {
 		display->setBandData(nullptr); // clear stale colours; will be filled when analysis completes
 	}
 
-	cueTargets.clear();
+	deckController.clearAllHotCues();
 
 	// Reset transport CUE point when a new track loads (restored from cache below)
+	deckController.setTransportCuePos(-1.0);
 	transportCuePos = -1.0;
 	transportCuePreviewing = false;
 	transportCuePreviewActive = false;
@@ -1826,14 +1813,14 @@ void DeckGUI::finishLoadDeck() {
 				grid.bpm = cached.detectedBpm;
 				self->player->setBeatGrid(grid);
 			}
-			self->cueTargets.clear();
-			for (int i = 0; i < (int)self->cues.size() && i < 6; ++i) {
+			self->deckController.clearAllHotCues();
+			for (int i = 0; i < (int)self->cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
 				auto& cp = cached.hotCues[i];
 				if (cp.relativePos >= 0.0)
-					self->cueTargets[self->cues[i]] = std::make_pair(cp.relativePos, cp.hue);
+					self->deckController.setHotCueValue(i, cp.relativePos, cp.hue);
 			}
-			self->waveformDisplay.setCuePoints(self->cueTargets);
-			self->zoomedDisplay->setCuePoints(self->cueTargets);
+			self->waveformDisplay.setCuePoints(self->deckController.getHotCues());
+			self->zoomedDisplay->setCuePoints(self->deckController.getHotCues());
 			self->updateCueButtons();
 
 			if (cached.loopInRelative >= 0.0 && cached.loopOutRelative > cached.loopInRelative) {
@@ -1858,6 +1845,7 @@ void DeckGUI::finishLoadDeck() {
 			self->player->setTrimDb(cached.trimDb);
 			if (cached.cuePointRelative >= 0.0 && cached.cuePointRelative <= 1.0)
 			{
+				self->deckController.setTransportCuePos(cached.cuePointRelative);
 				self->transportCuePos = cached.cuePointRelative;
 				self->updateCuePointBtn();
 				self->updateTransportCueDisplays();
@@ -1867,13 +1855,11 @@ void DeckGUI::finishLoadDeck() {
 	}
 	updateGridBpmDisplay();
 
-	if (modeIsPlaying) {
-		playButton.setToggleState(true, juce::NotificationType::dontSendNotification);
-		player->start();
-	}
-	else {
-		playButton.setToggleState(false, juce::NotificationType::dontSendNotification);
-	}
+	// DeckController decides whether to auto-start (only if play was queued during load).
+	deckController.onLoadingStateChanged(DJAudioPlayer::LoadingState::Loaded);
+	const auto state = deckController.getState();
+	lastRenderedPlaying = state.shouldShowPlaying();
+	playButton.setToggleState(lastRenderedPlaying, juce::NotificationType::dontSendNotification);
 }
 
 //==============================================================================
@@ -1950,14 +1936,14 @@ void DeckGUI::saveHotCuesToCache()
 	if (currentFileHash.isEmpty())
 		return;
 
+	const auto& hc = deckController.getHotCues();
 	std::array<CuePoint, 6> snapshot;
 	for (int i = 0; i < 6; ++i)
 	{
-		if (i < (int)cues.size() && cueTargets.count(cues[i]))
+		if (hc[i].isSet())
 		{
-			auto [relPos, hue] = cueTargets[cues[i]];
-			snapshot[i].relativePos = relPos;
-			snapshot[i].hue = hue;
+			snapshot[i].relativePos = hc[i].relativePos;
+			snapshot[i].hue = hc[i].hue;
 		}
 		else
 		{
@@ -1983,9 +1969,10 @@ void DeckGUI::saveHotCuesToCache()
 
 void DeckGUI::triggerPlayStop()
 {
-	queueOrExecute(!modeIsPlaying ? PendingQuantizeAction::Type::PlayStart
-	                               : PendingQuantizeAction::Type::PlayStop,
-	               &playButton);
+	Control::Action a;
+	a.id = Control::ActionId::PlayPause;
+	a.deck = deckIndex;
+	dispatchAction(a);
 }
 
 void DeckGUI::triggerLoopIn()
@@ -2031,52 +2018,47 @@ bool DeckGUI::isBeatFxOn() const noexcept
 
 void DeckGUI::jumpToHotCue(int index)
 {
-	if (index < 0 || index >= static_cast<int>(cues.size()))
+	if (index < 0 || index >= Control::DeckController::kNumHotCues)
+		return;
+	if (! deckController.getHotCues()[index].isSet())
 		return;
 
-	auto* cueButton = cues[index];
-	auto it = cueTargets.find(cueButton);
-	if (it == cueTargets.end())
-		return;
-
-	queueOrExecute(PendingQuantizeAction::Type::HotCueJump, cueButton,
-	               0, it->second.first, -1.0, 0.0f, cueButton);
+	Control::Action a;
+	a.id = Control::ActionId::HotCue;
+	a.deck = deckIndex;
+	a.index = index;
+	dispatchAction(a);
 }
 
 bool DeckGUI::isHotCueSet(int index) const noexcept
 {
-	if (index < 0 || index >= static_cast<int>(cues.size()))
+	if (index < 0 || index >= Control::DeckController::kNumHotCues)
 		return false;
-
-	auto* cueButton = cues[index];
-	return cueTargets.find(cueButton) != cueTargets.end();
+	return deckController.getHotCues()[index].isSet();
 }
 
 void DeckGUI::setHotCue(int index)
 {
-	if (index < 0 || index >= static_cast<int>(cues.size()))
+	if (index < 0 || index >= Control::DeckController::kNumHotCues)
 		return;
 
-	auto* cueButton = cues[index];
-	float hue = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
-	queueOrExecute(PendingQuantizeAction::Type::HotCueSet, cueButton,
-	               0, -1.0, player->getPositionRelative(), hue, cueButton);
+	Control::Action a;
+	a.id = Control::ActionId::HotCue;
+	a.deck = deckIndex;
+	a.index = index;
+	dispatchAction(a);
 }
 
 void DeckGUI::clearHotCue(int index)
 {
-	if (index < 0 || index >= static_cast<int>(cues.size()))
+	if (index < 0 || index >= Control::DeckController::kNumHotCues)
 		return;
 
-	auto* cueButton = cues[index];
-
-	if (pendingAction.isValid() && pendingAction.srcButton == cueButton)
-		clearPendingAction();
-
-	cueTargets.erase(cueButton);
-	waveformDisplay.setCuePoints(cueTargets);
-	zoomedDisplay->setCuePoints(cueTargets);
-	saveHotCuesToCache();
+	Control::Action a;
+	a.id = Control::ActionId::HotCueClear;
+	a.deck = deckIndex;
+	a.index = index;
+	dispatchAction(a);
 }
 
 void DeckGUI::setStartAtFirstHotCue(bool value) noexcept
@@ -2368,12 +2350,10 @@ void DeckGUI::executePendingAction() {
 
 	switch (action.type) {
 		case PendingQuantizeAction::Type::PlayStart:
-			modeIsPlaying = true;
 			playButton.setToggleState(true, juce::NotificationType::dontSendNotification);
 			player->start();
 			break;
 		case PendingQuantizeAction::Type::PlayStop:
-			modeIsPlaying = false;
 			playButton.setToggleState(false, juce::NotificationType::dontSendNotification);
 			player->stop();
 			break;
@@ -2398,19 +2378,20 @@ void DeckGUI::executePendingAction() {
 			break;
 		case PendingQuantizeAction::Type::HotCueJump:
 			player->setPositionRelative(action.hotCueRelPos);
-			if (!modeIsPlaying) {
-				modeIsPlaying = true;
+			if (! player->isPlaying()) {
 				playButton.setToggleState(true, juce::NotificationType::dontSendNotification);
 				player->start();
 			}
 			break;
 		case PendingQuantizeAction::Type::HotCueSet:
 			if (action.cueButtonTarget != nullptr) {
-				double setPos = player->getPositionRelative();
-				cueTargets[action.cueButtonTarget] = std::make_pair(setPos, action.hotCueHue);
-				waveformDisplay.setCuePoints(cueTargets);
-				zoomedDisplay->setCuePoints(cueTargets);
-				saveHotCuesToCache();
+				for (int i = 0; i < (int)cues.size() && i < Control::DeckController::kNumHotCues; ++i) {
+					if (cues[i] == action.cueButtonTarget) {
+						deckController.setHotCueValue(i, player->getPositionRelative(), action.hotCueHue);
+						saveHotCuesToCache();
+						break;
+					}
+				}
 			}
 			break;
 		default:
@@ -2883,93 +2864,20 @@ void DeckGUI::updateTransportCueDisplays()
  */
 void DeckGUI::handleTransportCuePress()
 {
-	if (player == nullptr || ! player->isLoaded())
-		return;
-
-	const double trackLen = player->getLengthInSeconds();
-	const double curRel   = player->getPositionRelative();
-
-	// 1) Playing: jump to cue point and stop, keeping UI play state in sync.
-	if (player->isPlaying())
-	{
-		const double targetRel = (transportCuePos >= 0.0) ? transportCuePos : 0.0;
-		player->setPositionRelative(targetRel);
-		player->stop();
-		modeIsPlaying = false;
-		playButton.setToggleState(false, juce::NotificationType::dontSendNotification);
-		transportCuePreviewing = false;
-		transportCuePreviewActive = false;
-		updateCuePointBtn();
-		return;
-	}
-
-	// 2) Stopped: check if we are within 10 ms of the existing cue point.
-	const bool hasCue = (transportCuePos >= 0.0 && transportCuePos <= 1.0);
-	const bool atCue  = hasCue && trackLen > 0.0
-	                  && (std::abs(curRel - transportCuePos) * trackLen <= 0.010);
-
-	if (atCue)
-	{
-		transportCuePreviewActive = true;
-		transportCuePreviewing = true;
-		player->setPositionRelative(transportCuePos);
-		player->start();
-		if (onCuePreviewStart)
-			onCuePreviewStart(deckIndex);
-		updateCuePointBtn();
-		return;
-	}
-
-	// 3) Stopped elsewhere (or no cue set): set a new movable cue point here.
-	double newCueRel = curRel;
-	const double quantInterval = getQuantizeIntervalSecs();
-	if (quantInterval > 0.0 && trackLen > 0.0)
-	{
-		const double curSecs = curRel * trackLen;
-		const BeatGrid& grid = player->getBeatGrid();
-		if (grid.bpm > 0.0)
-		{
-			const double beatDur = 60.0 / grid.bpm;
-			const double nearest = grid.gridOffsetSecs
-				+ std::round((curSecs - grid.gridOffsetSecs) / beatDur) * beatDur;
-			newCueRel = juce::jlimit(0.0, 1.0, nearest / trackLen);
-		}
-	}
-
-	transportCuePos = juce::jlimit(0.0, 1.0, newCueRel);
-	player->setPositionRelative(transportCuePos);
-	updateCuePointBtn();
-	updateTransportCueDisplays();
-
-	if (currentFileHash.isNotEmpty())
-	{
-		const double cueToSave = transportCuePos;
-		TrackDataCache::updateAsync(currentFileHash, [cueToSave](TrackData& d) {
-			d.cuePointRelative = cueToSave;
-		});
-	}
+	Control::Action a;
+	a.id      = Control::ActionId::Cue;
+	a.deck    = deckIndex;
+	a.pressed = true;
+	dispatchAction(a);
 }
 
 void DeckGUI::handleTransportCueRelease()
 {
-	if (player == nullptr)
-		return;
-
-	transportCuePreviewActive = false;
-
-	if (transportCuePreviewing)
-	{
-		player->stop();
-		if (transportCuePos >= 0.0)
-			player->setPositionRelative(transportCuePos);
-		modeIsPlaying = false;
-		playButton.setToggleState(false, juce::NotificationType::dontSendNotification);
-		transportCuePreviewing = false;
-		if (onCuePreviewStop)
-			onCuePreviewStop(deckIndex);
-	}
-
-	updateCuePointBtn();
+	Control::Action a;
+	a.id      = Control::ActionId::Cue;
+	a.deck    = deckIndex;
+	a.pressed = false;
+	dispatchAction(a);
 }
 
 void DeckGUI::updateCuePointBtn()
@@ -3010,10 +2918,9 @@ void DeckGUI::setFilterValue(int band, double value)
 
 	if (slider == nullptr) return;
 
-	// Suppress the callback so this external change doesn't trigger a mirrored update
-	suppressChainCallback = true;
-	slider->setValue(value, juce::sendNotificationSync);
-	suppressChainCallback = false;
+	// Update slider without sending notification so external changes never loop back.
+	slider->setValue(value, juce::dontSendNotification);
+	deckController.setEqValue(band, value);
 }
 
 /**
@@ -3072,6 +2979,31 @@ void DeckGUI::setChainButtonState(int band, bool locked)
 	}
 	
 	btn->repaint();
+}
+
+void DeckGUI::setActionDispatcher(Control::ActionDispatcher* dispatcher)
+{
+	actionDispatcher = dispatcher;
+}
+
+void DeckGUI::dispatchAction(const Control::Action& action)
+{
+	if (actionDispatcher != nullptr)
+		actionDispatcher->perform(action);
+	else
+		deckController.perform(action);
+}
+
+void DeckGUI::setSpeedSliderSilently(double speedRatio)
+{
+	const double clamped = juce::jlimit(Control::kManualTempoMin, Control::kManualTempoMax, speedRatio);
+	if (std::abs(speedSlider.getValue() - clamped) > 1e-5)
+		speedSlider.setValue(clamped, juce::dontSendNotification);
+}
+
+Control::DeckState DeckGUI::getDeckState() const
+{
+	return deckController.getState();
 }
 
 //==============================================================================

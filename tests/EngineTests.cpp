@@ -1,6 +1,8 @@
 #include <JuceHeader.h>
 #include "TestHelpers.h"
 #include "core/audio/AudioEngine.h"
+#include "core/control/ActionDispatcher.h"
+#include "core/control/DeckController.h"
 
 using namespace TestHelpers;
 
@@ -340,6 +342,114 @@ public:
 			}
 			expectLessOrEqual(maxPeak, AudioEngine::kMasterCeilingLinear + 0.0001f);
 			expect(engine.isMasterLimiting());
+		}
+
+		beginTest("H10: transport state table rules");
+		{
+			AudioEngine engine(formats);
+			engine.prepareToPlay(kBlock, kRate);
+			auto& player = engine.getPlayer(0);
+			Control::DeckController deck(0, &player, &engine);
+
+			// 1) Play without a track: nothing happens, next load stays stopped.
+			expect(deck.getState().transport == Control::TransportState::Empty);
+			deck.perform({ Control::ActionId::PlayPause, 0, 0, 1.0, true, false });
+			expect(! deck.isPlayQueuedWhileLoading());
+			expect(! player.isPlaying());
+			loadSignal(player, 2.0, [](double) { return 0.25f; });
+			deck.onLoadingStateChanged(DJAudioPlayer::LoadingState::Loaded);
+			expect(! player.isPlaying());
+			expect(deck.getState().transport == Control::TransportState::Stopped);
+
+			// 2) Play during loading: starts when loading finishes.
+			player.markLoading();
+			expect(deck.getState().transport == Control::TransportState::Loading);
+			deck.perform({ Control::ActionId::PlayPause, 0, 0, 1.0, true, false });
+			expect(deck.isPlayQueuedWhileLoading());
+			expect(deck.getState().shouldShowPlaying());
+			loadSignal(player, 2.0, [](double) { return 0.25f; });
+			deck.onLoadingStateChanged(DJAudioPlayer::LoadingState::Loaded);
+			expect(player.isPlaying());
+			expect(deck.getState().transport == Control::TransportState::Playing);
+
+			// 3) CUE while playing: stops at cue point.
+			deck.setTransportCuePos(0.25);
+			deck.perform({ Control::ActionId::Cue, 0, 0, 1.0, true, false });
+			expect(! player.isPlaying());
+			expect(deck.getState().transport == Control::TransportState::Stopped);
+
+			// 4) End of track, queue not empty: triggers auto-advance.
+			bool advanced = false;
+			deck.hasQueuedTrack = []() { return true; };
+			deck.onAutoAdvance = [&advanced]() { advanced = true; };
+			player.setPositionRelative(1.0);
+			juce::AudioBuffer<float> buf(2, kBlock);
+			engine.getNextAudioBlock({ &buf, 0, kBlock });
+			deck.tick();
+			expect(advanced);
+		}
+
+		beginTest("H26: MIDI and mouse actions produce identical state");
+		{
+			AudioEngine engineA(formats), engineB(formats);
+			engineA.prepareToPlay(kBlock, kRate);
+			engineB.prepareToPlay(kBlock, kRate);
+			loadSignal(engineA.getPlayer(0), 2.0, [](double) { return 0.25f; });
+			loadSignal(engineB.getPlayer(0), 2.0, [](double) { return 0.25f; });
+
+			Control::DeckController deckA0(0, &engineA.getPlayer(0), &engineA);
+			Control::DeckController deckA1(1, &engineA.getPlayer(1), &engineA);
+			Control::DeckController deckB0(0, &engineB.getPlayer(0), &engineB);
+			Control::DeckController deckB1(1, &engineB.getPlayer(1), &engineB);
+			Control::ActionDispatcher dispA(&engineA, &deckA0, &deckA1);
+			Control::ActionDispatcher dispB(&engineB, &deckB0, &deckB1);
+
+			// Tempo: MIDI CC 96 vs mouse normalized 96/127
+			Control::Action midiTempo {};
+			expect(Control::ActionDispatcher::midiTargetToAction(
+				Midi::MidiActionTarget::Deck1_SpeedRel, 96, true, midiTempo));
+			dispA.perform(midiTempo);
+			dispB.perform({ Control::ActionId::Tempo, 0, 0, 96.0 / 127.0, true, false });
+			expectWithinAbsoluteError(deckA0.getTempoRatio(), deckB0.getTempoRatio(), 1e-6);
+
+			// EQ Low: MIDI CC 32 vs mouse normalized 32/127
+			Control::Action midiEq {};
+			expect(Control::ActionDispatcher::midiTargetToAction(
+				Midi::MidiActionTarget::Deck1_EqLow, 32, true, midiEq));
+			dispA.perform(midiEq);
+			dispB.perform({ Control::ActionId::EqLow, 0, 0, 32.0 / 127.0, true, false });
+			expectWithinAbsoluteError(deckA0.getEqValue(0), deckB0.getEqValue(0), 1e-6);
+
+			// Headphone cue toggle: MIDI vs mouse
+			Control::Action midiHp {};
+			expect(Control::ActionDispatcher::midiTargetToAction(
+				Midi::MidiActionTarget::Deck1_HeadphoneCue, 127, true, midiHp));
+			dispA.perform(midiHp);
+			dispB.perform({ Control::ActionId::HeadphoneCue, 0, 0, 1.0, true, false });
+			expect(engineA.isHeadphoneCueOn(0) == engineB.isHeadphoneCueOn(0));
+		}
+
+		beginTest("H26: EQ link mirrors inverse delta for both mouse and MIDI");
+		{
+			AudioEngine engine(formats);
+			engine.prepareToPlay(kBlock, kRate);
+			Control::DeckController deck0(0, &engine.getPlayer(0), &engine);
+			Control::DeckController deck1(1, &engine.getPlayer(1), &engine);
+			Control::ActionDispatcher dispatcher(&engine, &deck0, &deck1);
+
+			deck0.setEqValue(0, 1.0);
+			deck1.setEqValue(0, 1.0);
+			dispatcher.setEqLink(0, true);
+
+			// Move deck 0 bass down to 0.5 (normalized 0.25) -> deck 1 should go up to 1.5
+			Control::Action midiAction {};
+			expect(Control::ActionDispatcher::midiTargetToAction(
+				Midi::MidiActionTarget::Deck1_EqLow, 32, true, midiAction));
+			dispatcher.perform(midiAction);
+			const double expected0 = Control::normalizedToEq(32.0 / 127.0);
+			const double expected1 = 1.0 - (expected0 - 1.0);
+			expectWithinAbsoluteError(deck0.getEqValue(0), expected0, 1e-6);
+			expectWithinAbsoluteError(deck1.getEqValue(0), expected1, 1e-6);
 		}
 	}
 };

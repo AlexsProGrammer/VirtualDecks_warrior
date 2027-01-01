@@ -13,6 +13,7 @@
 #include "utilities/CueAudioCallback.h"
 #include "core/data/AppSettings.h"
 #include "ui/settings/SettingsPanel.h"
+#include "core/control/ActionDispatcher.h"
 
 struct MidiFeedbackState
 {
@@ -167,20 +168,14 @@ private:
 	/// Whether the app should start playback at the first saved hot cue.
 	bool startAtFirstHotCueSetting = false;
 
-	/// EQ filter chain lock state per band (0=Low, 1=Mid, 2=High).
-	/// When locked, moving one deck's knob mirrors the other with inverted movement.
-	bool filterChainLocked[3] = { false, false, false };
-
-	/// Baseline filter values captured when chain lock is engaged, per deck per band.
-	/// Used for delta-based mirroring: when knob moves, calculate delta from baseline
-	/// and apply the inverse delta to the other deck's baseline.
-	double chainBaseline[2][3] = { { 1.0, 1.0, 1.0 }, { 1.0, 1.0, 1.0 } };
-
 	/// Instance of DeckGUI class for the left DJ Deck.
 	DeckGUI deckGUI1{ &audioEngine.getPlayer(0), formatManager, thumbCache,&zoomedDisplay1 , library, UI::deck1Accent, &beatSyncManager, 0, &audioEngine };
 
 	/// Instance of DeckGUI class for the right DJ Deck.
 	DeckGUI deckGUI2{ &audioEngine.getPlayer(1), formatManager, thumbCache,&zoomedDisplay2 , library, UI::deck2Accent, &beatSyncManager, 1, &audioEngine };
+
+	/// Shared action dispatcher routing mouse, MIDI and keyboard actions (Plan 05).
+	Control::ActionDispatcher actionDispatcher{ &audioEngine, &deckGUI1.getController(), &deckGUI2.getController() };
 
 	/// Horizontal fader subclass that passes right-click to the parent so the
 	/// context-menu handler in MainComponent::mouseDown can show a reset popup.

@@ -122,12 +122,12 @@ void ZoomedWaveform::paint(juce::Graphics& g)
 	}
 
 	// ── Cue markers ───────────────────────────────────────────────────────────
-	for (auto i = 0; i < (int)cueTargets.size(); ++i)
+	for (const auto& cue : cueTargets)
 	{
-		const double cueSecs = cueTargets[i]->first * totalLen;
+		const double cueSecs = cue.relativePos * totalLen;
 		if (cueSecs > left && cueSecs < right)
 		{
-			g.setColour(juce::Colour::fromHSL(static_cast<float>(cueTargets[i]->second), 1.0f, 0.5f, 1.0f));
+			g.setColour(juce::Colour::fromHSL(cue.hue, 1.0f, 0.5f, 1.0f));
 			const double xPos = juce::jmap(cueSecs, left, right, 0.0, (double)W);
 			g.drawRect((int)xPos, 0, 1, H);
 		}

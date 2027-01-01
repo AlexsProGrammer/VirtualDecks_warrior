@@ -247,50 +247,73 @@ MainComponent::MainComponent()
 	settingsButton.onClick = [this]() { openSettings(); };
 	addAndMakeVisible(settingsButton);
 
-	// Wire decks into the beat-sync manager (decks already know about it via
-	// constructor injection in MainComponent.h).
+	// Wire decks into the beat-sync manager and shared ActionDispatcher.
 	beatSyncManager.setDeck(0, &audioEngine.getPlayer(0), &deckGUI1);
 	beatSyncManager.setDeck(1, &audioEngine.getPlayer(1), &deckGUI2);
+	deckGUI1.setActionDispatcher(&actionDispatcher);
+	deckGUI2.setActionDispatcher(&actionDispatcher);
 
-	// Wire EQ filter chain lock callbacks: when one deck's knob changes and a band
-	// is locked, mirror the value to the other deck using delta-based movement.
-	// When chain is locked, moving one knob by a delta from its baseline causes the
-	// other knob to move by the same delta (in opposite direction) from its baseline.
-	// This preserves the relative offset between knobs regardless of their absolute values.
-	auto filterChangedCb = [this](int deckIdx, int band, double value) {
-		if (band < 0 || band > 2 || !filterChainLocked[band]) return;
-		
-		// Calculate delta from baseline for the moving deck
-		double delta = value - chainBaseline[deckIdx][band];
-		
-		// Apply inverse delta to the other deck
-		int otherIdx = deckIdx == 0 ? 1 : 0;
-		double mirrorVal = chainBaseline[otherIdx][band] - delta;
-		
-		// Clamp to valid range and apply
-		mirrorVal = juce::jlimit(0.01, 2.0, mirrorVal);
-		(deckIdx == 0 ? deckGUI2 : deckGUI1).setFilterValue(band, mirrorVal);
+	// Mirror external/MIDI/linked changes back onto UI controls without re-triggering listeners.
+	actionDispatcher.onActionPerformed = [this](const Control::Action& a) {
+		switch (a.id) {
+			case Control::ActionId::EqLow:
+			case Control::ActionId::EqMid:
+			case Control::ActionId::EqHigh: {
+				const int band = (a.id == Control::ActionId::EqLow) ? 0
+				               : (a.id == Control::ActionId::EqMid) ? 1 : 2;
+				deckGUI1.setFilterValue(band, deckGUI1.getController().getEqValue(band));
+				deckGUI2.setFilterValue(band, deckGUI2.getController().getEqValue(band));
+				break;
+			}
+			case Control::ActionId::Volume:
+				if (a.deck == 0)
+					vol1Slider.setValue(actionDispatcher.getDeckVolume(0), juce::dontSendNotification);
+				else if (a.deck == 1)
+					vol2Slider.setValue(actionDispatcher.getDeckVolume(1), juce::dontSendNotification);
+				break;
+			case Control::ActionId::Crossfader:
+				crossFader.setValue(actionDispatcher.getCrossfader(), juce::dontSendNotification);
+				break;
+			case Control::ActionId::Filter:
+				if (a.deck == 0)
+					filter1Slider.setValue(Control::normalizedToFilter(a.value), juce::dontSendNotification);
+				else if (a.deck == 1)
+					filter2Slider.setValue(Control::normalizedToFilter(a.value), juce::dontSendNotification);
+				break;
+			case Control::ActionId::Tempo:
+			case Control::ActionId::TempoReset:
+				if (a.deck == 0)
+					deckGUI1.setSpeedSliderSilently(deckGUI1.getController().getTempoRatio());
+				else if (a.deck == 1)
+					deckGUI2.setSpeedSliderSilently(deckGUI2.getController().getTempoRatio());
+				break;
+			case Control::ActionId::Sync:
+				if (a.deck == 0) deckGUI1.triggerSyncEngage();
+				else if (a.deck == 1) deckGUI2.triggerSyncEngage();
+				break;
+			case Control::ActionId::Master:
+				if (a.deck == 0) deckGUI1.triggerMaster();
+				else if (a.deck == 1) deckGUI2.triggerMaster();
+				break;
+			case Control::ActionId::BeatFxOn:
+				if (a.deck == 0) deckGUI1.triggerBeatFxOn();
+				else if (a.deck == 1) deckGUI2.triggerBeatFxOn();
+				break;
+			case Control::ActionId::BeatFxWet:
+				if (a.deck == 0) deckGUI1.setBeatFxWet(a.value);
+				else if (a.deck == 1) deckGUI2.setBeatFxWet(a.value);
+				break;
+			default:
+				break;
+		}
 	};
-	deckGUI1.onFilterValueChanged = [filterChangedCb](int b, double v) { filterChangedCb(0, b, v); };
-	deckGUI2.onFilterValueChanged = [filterChangedCb](int b, double v) { filterChangedCb(1, b, v); };
 
-	// Wire chain lock button clicks: toggle the shared lock state, capture baselines, and update visuals.
-	// When a chain is locked, store the current position of both knobs so delta-based mirroring works correctly.
+	// Wire chain lock button clicks to the shared ActionDispatcher EQ link.
 	auto chainClickCb = [this](int band) {
 		if (band < 0 || band > 2) return;
-		
-		// Toggle lock state
-		filterChainLocked[band] = !filterChainLocked[band];
-		
-		// If just locked, capture current baseline values from both decks
-		if (filterChainLocked[band]) {
-			chainBaseline[0][band] = deckGUI1.getFilterValue(band);
-			chainBaseline[1][band] = deckGUI2.getFilterValue(band);
-		}
-		
-		// Update both decks' button visuals
-		deckGUI1.setChainButtonState(band, filterChainLocked[band]);
-		deckGUI2.setChainButtonState(band, filterChainLocked[band]);
+		const bool locked = actionDispatcher.toggleEqLink(band);
+		deckGUI1.setChainButtonState(band, locked);
+		deckGUI2.setChainButtonState(band, locked);
 	};
 	deckGUI1.onChainButtonClicked = chainClickCb;
 	deckGUI2.onChainButtonClicked = chainClickCb;
@@ -790,220 +813,10 @@ void MainComponent::updateHeadphoneDeviceStatus()
 void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool isPress)
 {
 	// Already dispatched onto the UI message thread by MidiMapper.
-	const double normalized = juce::jlimit(0.0, 1.0, value / 127.0);
-	const double cross = juce::jlimit(-1.0, 1.0, value / 127.0 * 2.0 - 1.0);
-	const double filterValue = juce::jlimit(-20000.0, 20000.0, value / 127.0 * 40000.0 - 20000.0);
-	const double speedValue = juce::jlimit(0.5, 1.5, value / 127.0 * 1.0 + 0.5);
-
-	switch (target)
-		{
-			case Midi::MidiActionTarget::Deck1_Play:
-				deckGUI1.triggerPlayStop();
-				break;
-			case Midi::MidiActionTarget::Deck2_Play:
-				deckGUI2.triggerPlayStop();
-				break;
-			case Midi::MidiActionTarget::Deck1_HeadphoneCue:
-				toggleCue(0);
-				break;
-			case Midi::MidiActionTarget::Deck2_HeadphoneCue:
-				toggleCue(1);
-				break;
-			case Midi::MidiActionTarget::Deck1_Cue:
-				if (isPress)
-					deckGUI1.handleTransportCuePress();
-				else
-					deckGUI1.handleTransportCueRelease();
-				break;
-			case Midi::MidiActionTarget::Deck2_Cue:
-				if (isPress)
-					deckGUI2.handleTransportCuePress();
-				else
-					deckGUI2.handleTransportCueRelease();
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueSet_1:
-				deckGUI1.setHotCue(0);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueSet_2:
-				deckGUI1.setHotCue(1);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueSet_3:
-				deckGUI1.setHotCue(2);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueSet_4:
-				deckGUI1.setHotCue(3);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueSet_5:
-				deckGUI1.setHotCue(4);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueSet_6:
-				deckGUI1.setHotCue(5);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueJump_1:
-				deckGUI1.jumpToHotCue(0);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueJump_2:
-				deckGUI1.jumpToHotCue(1);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueJump_3:
-				deckGUI1.jumpToHotCue(2);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueJump_4:
-				deckGUI1.jumpToHotCue(3);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueJump_5:
-				deckGUI1.jumpToHotCue(4);
-				break;
-			case Midi::MidiActionTarget::Deck1_HotCueJump_6:
-				deckGUI1.jumpToHotCue(5);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueSet_1:
-				deckGUI2.setHotCue(0);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueSet_2:
-				deckGUI2.setHotCue(1);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueSet_3:
-				deckGUI2.setHotCue(2);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueSet_4:
-				deckGUI2.setHotCue(3);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueSet_5:
-				deckGUI2.setHotCue(4);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueSet_6:
-				deckGUI2.setHotCue(5);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueJump_1:
-				deckGUI2.jumpToHotCue(0);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueJump_2:
-				deckGUI2.jumpToHotCue(1);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueJump_3:
-				deckGUI2.jumpToHotCue(2);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueJump_4:
-				deckGUI2.jumpToHotCue(3);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueJump_5:
-				deckGUI2.jumpToHotCue(4);
-				break;
-			case Midi::MidiActionTarget::Deck2_HotCueJump_6:
-				deckGUI2.jumpToHotCue(5);
-				break;
-			case Midi::MidiActionTarget::Deck1_Volume:
-				vol1Slider.setValue(normalized, juce::sendNotification);
-				break;
-			case Midi::MidiActionTarget::Deck2_Volume:
-				vol2Slider.setValue(normalized, juce::sendNotification);
-				break;
-			case Midi::MidiActionTarget::Deck1_Filter:
-				filter1Slider.setValue(filterValue, juce::sendNotification);
-				break;
-			case Midi::MidiActionTarget::Deck2_Filter:
-				filter2Slider.setValue(filterValue, juce::sendNotification);
-				break;
-			case Midi::MidiActionTarget::Deck1_EqLow:
-				deckGUI1.setFilterValue(0, juce::jlimit(0.0, 2.0, normalized * 2.0));
-				break;
-			case Midi::MidiActionTarget::Deck1_EqMid:
-				deckGUI1.setFilterValue(1, juce::jlimit(0.0, 2.0, normalized * 2.0));
-				break;
-			case Midi::MidiActionTarget::Deck1_EqHigh:
-				deckGUI1.setFilterValue(2, juce::jlimit(0.0, 2.0, normalized * 2.0));
-				break;
-			case Midi::MidiActionTarget::Deck1_JogWheel:
-			{
-				double current = audioEngine.getPlayer(0).getPositionRelative();
-				double delta = (value - 64) * 0.001;
-				audioEngine.getPlayer(0).setPositionRelative(juce::jlimit(0.0, 1.0, current + delta));
-				break;
-			}
-			case Midi::MidiActionTarget::Deck1_BeatFxOn:
-				if (value > 0)
-					deckGUI1.triggerBeatFxOn();
-				break;
-			case Midi::MidiActionTarget::Deck1_BeatFxWet:
-				deckGUI1.setBeatFxWet(normalized);
-				break;
-			case Midi::MidiActionTarget::Deck1_LoopIn:
-				if (value > 0)
-					deckGUI1.triggerLoopIn();
-				break;
-			case Midi::MidiActionTarget::Deck1_LoopOut:
-				if (value > 0)
-					deckGUI1.triggerLoopOut();
-				break;
-			case Midi::MidiActionTarget::Deck1_Reloop:
-				if (value > 0)
-					deckGUI1.triggerReloop();
-				break;
-			case Midi::MidiActionTarget::Deck1_Sync:
-				if (value > 0)
-					deckGUI1.triggerSyncEngage();
-				break;
-			case Midi::MidiActionTarget::Deck1_Master:
-				if (value > 0)
-					deckGUI1.triggerMaster();
-				break;
-			case Midi::MidiActionTarget::Deck2_EqLow:
-				deckGUI2.setFilterValue(0, juce::jlimit(0.0, 2.0, normalized * 2.0));
-				break;
-			case Midi::MidiActionTarget::Deck2_EqMid:
-				deckGUI2.setFilterValue(1, juce::jlimit(0.0, 2.0, normalized * 2.0));
-				break;
-			case Midi::MidiActionTarget::Deck2_EqHigh:
-				deckGUI2.setFilterValue(2, juce::jlimit(0.0, 2.0, normalized * 2.0));
-				break;
-			case Midi::MidiActionTarget::Deck2_JogWheel:
-			{
-				double current = audioEngine.getPlayer(1).getPositionRelative();
-				double delta = (value - 64) * 0.001;
-				audioEngine.getPlayer(1).setPositionRelative(juce::jlimit(0.0, 1.0, current + delta));
-				break;
-			}
-			case Midi::MidiActionTarget::Deck2_BeatFxOn:
-				if (value > 0)
-					deckGUI2.triggerBeatFxOn();
-				break;
-			case Midi::MidiActionTarget::Deck2_BeatFxWet:
-				deckGUI2.setBeatFxWet(normalized);
-				break;
-			case Midi::MidiActionTarget::Deck2_LoopIn:
-				if (value > 0)
-					deckGUI2.triggerLoopIn();
-				break;
-			case Midi::MidiActionTarget::Deck2_LoopOut:
-				if (value > 0)
-					deckGUI2.triggerLoopOut();
-				break;
-			case Midi::MidiActionTarget::Deck2_Reloop:
-				if (value > 0)
-					deckGUI2.triggerReloop();
-				break;
-			case Midi::MidiActionTarget::Deck2_Sync:
-				if (value > 0)
-					deckGUI2.triggerSyncEngage();
-				break;
-			case Midi::MidiActionTarget::Deck2_Master:
-				if (value > 0)
-					deckGUI2.triggerMaster();
-				break;
-			case Midi::MidiActionTarget::Crossfader:
-				crossFader.setValue(cross, juce::sendNotification);
-				break;
-			case Midi::MidiActionTarget::Deck1_SpeedRel:
-				audioEngine.getPlayer(0).setSpeed(speedValue);
-				break;
-			case Midi::MidiActionTarget::Deck2_SpeedRel:
-				audioEngine.getPlayer(1).setSpeed(speedValue);
-				break;
-		case Midi::MidiActionTarget::None:
-		default:
-			break;
-	}
+	// Table-driven conversion into the shared ActionDispatcher (no per-deck switch).
+	Control::Action action;
+	if (Control::ActionDispatcher::midiTargetToAction(target, value, isPress, action))
+		actionDispatcher.perform(action);
 }
 
 void MainComponent::timerCallback()
@@ -1165,23 +978,35 @@ void MainComponent::mouseDown(const juce::MouseEvent& event)
 }
 
 void MainComponent::sliderValueChanged(juce::Slider* slider) {
+	Control::Action a;
 	if (slider == &crossFader) {
-		double leftG = 1.0, rightG = 1.0;
-		AudioEngine::computeCrossfaderGains(crossFader.getValue(), audioEngine.getCrossfaderCurve(), leftG, rightG);
-		audioEngine.getPlayer(0).setGain(leftG, false);
-		audioEngine.getPlayer(1).setGain(rightG, false);
+		a.id    = Control::ActionId::Crossfader;
+		a.value = Control::crossfaderToNormalized(crossFader.getValue());
+		actionDispatcher.perform(a);
 	}
 	else if (slider == &vol1Slider) {
-		audioEngine.getPlayer(0).setGain(slider->getValue());
+		a.id    = Control::ActionId::Volume;
+		a.deck  = 0;
+		a.value = slider->getValue();
+		actionDispatcher.perform(a);
 	}
 	else if (slider == &vol2Slider) {
-		audioEngine.getPlayer(1).setGain(slider->getValue());
+		a.id    = Control::ActionId::Volume;
+		a.deck  = 1;
+		a.value = slider->getValue();
+		actionDispatcher.perform(a);
 	}
 	else if (slider == &filter1Slider) {
-		audioEngine.getPlayer(0).setFilter(slider->getValue());
+		a.id    = Control::ActionId::Filter;
+		a.deck  = 0;
+		a.value = Control::filterToNormalized(slider->getValue());
+		actionDispatcher.perform(a);
 	}
 	else if (slider == &filter2Slider) {
-		audioEngine.getPlayer(1).setFilter(slider->getValue());
+		a.id    = Control::ActionId::Filter;
+		a.deck  = 1;
+		a.value = Control::filterToNormalized(slider->getValue());
+		actionDispatcher.perform(a);
 	}
 }
 

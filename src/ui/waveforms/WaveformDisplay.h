@@ -4,6 +4,7 @@
 #include <JuceHeader.h>
 #include "../../core/data/Track.h"
 #include "../../core/analysis/WaveformBandAnalyzer.h"
+#include "../../core/control/DeckState.h"
 //==============================================================================
 
 /**
@@ -71,11 +72,9 @@ public:
 	void setPositionRelative(double pos);
 
 	/**
-		* Set the cueTargets data structure
-		*
-		* @param std::map between juce::TextButton pointers and std::pair<double, float>
-	*/
-	void setCuePoints(std::map<juce::TextButton*, std::pair<double, float>>& _cueTargets);
+		* Set the cue point values to render (value-based, no raw pointers).
+		*/
+	void setCuePoints(const std::array<Control::CuePoint, 6>& cues);
 
 	/**
 	 * Set the beat grid parameters for visualization.
@@ -220,7 +219,8 @@ protected:
 	double prevX = 0;
 
 	/// Data structure to store cue points
-	std::vector<std::pair<double, float>*> cueTargets;
+	/// Value-based hot cue points to render (no pointers into DeckGUI).
+	std::vector<Control::CuePoint> cueTargets;
 
 	/// juce::Colour to color the waveform
 	juce::Colour theme;

@@ -2,6 +2,22 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.11] - 2027-01-01
+
+Plan 05 – Shared action layer (`H10`, `H26`).
+
+### Added
+- **Shared action definitions (`src/core/control/Actions.h`):** Added `ActionId`, `ActionType`, `Action`, the metadata table `kActionTable` (name, type, value range, default), and shared range conversion helpers for tempo (`0.8`–`1.2`), EQ (`0.0`–`2.0`), trim (`−12` to `+12 dB`), filter (`−20000` to `+20000`), and crossfader (`−1.0` to `+1.0`).
+- **Unified deck state (`src/core/control/DeckState.h`):** Added `TransportState` (`Empty`, `Loading`, `Stopped`, `Playing`, `Previewing`, `Ended`), value-based `CuePoint`, and `DeckState` snapshot derived directly from the engine.
+- **Non-UI `DeckController` (`src/core/control/DeckController.{h,cpp}`):** Centralized transport rules (empty play is a no-op, play during loading queues start, CUE while playing stops at cue, end-of-track auto-advances if queued or stops), movable cue point, value-based `std::array<CuePoint, 6>` hot cues, loops, beat jump, tempo (breaks sync on manual change), EQ, filter, trim, quantize, and FX control state.
+- **Shared `ActionDispatcher` (`src/core/control/ActionDispatcher.{h,cpp}`):** Routes deck and mixer actions from mouse, MIDI, and keyboard through one path, owns cross-deck delta-based EQ link mirroring (inverse direction across decks), and replaces the MIDI switch with the table-driven `ActionDispatcher::midiTargetToAction()`.
+- **Plan 05 unit tests:** Added tests in `tests/EngineTests.cpp` covering the transport state table (`H10`), identical state for MIDI vs mouse actions (`H26`), and inverse EQ link mirroring across decks (`H26`). Added `DeckController.cpp` and `ActionDispatcher.cpp` to `tests/CMakeLists.txt`.
+
+### Changed
+- **Value-based waveform cue points:** Updated `WaveformDisplay` and `ZoomedWaveform` to store `std::vector<Control::CuePoint>` by value instead of raw pointers into `DeckGUI::cueTargets`.
+- **Single source of truth in `DeckGUI`:** Removed `modeIsPlaying` and the `cueTargets` map from `DeckGUI`. Transport buttons, hot cues, beat jumps, loops, speed slider, EQ knobs, and `handleTransportCuePress()`/`Release()` now dispatch through `ActionDispatcher`/`DeckController`, and external updates (MIDI, EQ link, tempo) update sliders with `dontSendNotification`.
+- **Table-driven MIDI routing in `MainComponent`:** Replaced the per-deck `switch` in `MainComponent::onMidiAction()` with `ActionDispatcher::midiTargetToAction()` + `actionDispatcher.perform()`, moved EQ link state out of `MainComponent` into `ActionDispatcher`, and routed `MainComponent::sliderValueChanged()` through `actionDispatcher`.
+
 ## [0.9.10] - 2027-01-01
 
 Plan 04 – Headphone cue (`H2`, `H3`, `H4`, `H5`, `H37`, `M7`).
