@@ -130,7 +130,7 @@ std::unique_ptr<juce::Drawable> CustomLookAndFeel::loadIcon(const char* svgData,
 
 juce::Font CustomLookAndFeel::getTextButtonFont(juce::TextButton& button, int buttonHeight)
 {
-	const float size = juce::jlimit(10.0f, 14.0f, buttonHeight * 0.42f);
+	const float size = juce::jlimit(UI::kFontSmall, UI::kFontNormal, buttonHeight * 0.44f);
 	const bool forceBold = (bool) button.getProperties().getWithDefault("forceBoldText", false);
 	return juce::Font(juce::FontOptions(size).withStyle(forceBold || button.getToggleState() ? "Bold" : "Plain"));
 }
@@ -139,18 +139,18 @@ juce::Font CustomLookAndFeel::getLabelFont(juce::Label& label)
 {
 	auto f = label.getFont();
 	if (f.getHeight() < 0.5f)
-		return juce::Font(juce::FontOptions(11.0f));
+		return juce::Font(juce::FontOptions(UI::kFontSmall));
 	return f;
 }
 
 juce::Font CustomLookAndFeel::getComboBoxFont(juce::ComboBox&)
 {
-	return juce::Font(juce::FontOptions(12.0f));
+	return juce::Font(juce::FontOptions(UI::kFontSmall));
 }
 
 juce::Font CustomLookAndFeel::getPopupMenuFont()
 {
-	return juce::Font(juce::FontOptions(12.0f));
+	return juce::Font(juce::FontOptions(UI::kFontNormal));
 }
 
 void CustomLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool)
@@ -158,9 +158,11 @@ void CustomLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
 	const bool toggled = button.getToggleState();
 	g.setFont(getTextButtonFont(button, button.getHeight()));
 
-	const auto col = button.findColour(toggled ? juce::TextButton::textColourOnId
-	                                            : juce::TextButton::textColourOffId);
-	g.setColour(col.withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.5f));
+	const auto col = button.isEnabled()
+		? button.findColour(toggled ? juce::TextButton::textColourOnId
+		                            : juce::TextButton::textColourOffId)
+		: UI::textDisabled;
+	g.setColour(col);
 
 	g.drawFittedText(button.getButtonText(),
 		4, 0, button.getWidth() - 8, button.getHeight(),

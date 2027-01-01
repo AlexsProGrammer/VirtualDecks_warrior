@@ -1,5 +1,6 @@
 
 #include "DeckGUI.h"
+#include "../../core/data/AppSettings.h"
 #include "../../core/data/FileHasher.h"
 #include "../../core/effects/FxFactory.h"
 #include "../../core/effects/FxChain.h"
@@ -112,9 +113,67 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	// BPM value and percent labels - live beside the jog wheel, not in the top header.
 	bpmValueLabel.setEditable(false);
 	bpmValueLabel.setJustificationType(juce::Justification::centred);
-	bpmValueLabel.setFont(juce::Font(juce::FontOptions(13.0f)).boldened());
+	bpmValueLabel.setFont(juce::Font(juce::FontOptions(UI::kFontNormal)).boldened());
 	bpmValueLabel.setColour(juce::Label::textColourId, theme);
+	bpmValueLabel.setTooltip("Current BPM - click to type a target tempo");
+	bpmClickListener.onClick = [this]() { promptTargetBpm(); };
+	bpmValueLabel.addMouseListener(&bpmClickListener, false);
 	jogWheelContainer.addAndMakeVisible(bpmValueLabel);
+
+	// Plan 13 (M22): large remaining/elapsed time display (click to swap).
+	showRemainingTime = AppSettings::loadDeckShowRemainingTime(deckIndex);
+	timeClickListener.onClick = [this]() { toggleTimeDisplayMode(); };
+
+	timePrimaryLabel.setEditable(false);
+	timePrimaryLabel.setJustificationType(juce::Justification::centred);
+	timePrimaryLabel.setFont(juce::Font(juce::FontOptions(UI::kFontNumber)).boldened());
+	timePrimaryLabel.setColour(juce::Label::textColourId, UI::textPrimary);
+	timePrimaryLabel.setTooltip("Click to switch between remaining and elapsed time");
+	timePrimaryLabel.addMouseListener(&timeClickListener, false);
+	jogWheelContainer.addAndMakeVisible(timePrimaryLabel);
+
+	timeSecondaryLabel.setEditable(false);
+	timeSecondaryLabel.setJustificationType(juce::Justification::centred);
+	timeSecondaryLabel.setFont(juce::Font(juce::FontOptions(UI::kFontSmall)));
+	timeSecondaryLabel.setColour(juce::Label::textColourId, UI::textSecondary);
+	timeSecondaryLabel.setTooltip("Click to switch between remaining and elapsed time");
+	timeSecondaryLabel.addMouseListener(&timeClickListener, false);
+	jogWheelContainer.addAndMakeVisible(timeSecondaryLabel);
+
+	// Plan 13 (H39): tempo range, key lock, and momentary ±2% nudge buttons.
+	tempoRangePercent  = AppSettings::loadTempoRangePercent(deckIndex);
+	tempoFaderInverted = AppSettings::loadTempoFaderInverted();
+
+	tempoRangeBtn.setColour(juce::TextButton::buttonColourId, UI::bgCard);
+	tempoRangeBtn.setColour(juce::TextButton::textColourOffId, UI::textPrimary);
+	tempoRangeBtn.setTooltip("Tempo slider range (±6 / ±10 / ±16 / ±50 %)");
+	tempoRangeBtn.addListener(this);
+	jogWheelContainer.addAndMakeVisible(tempoRangeBtn);
+
+	keyLockBtn.setColour(juce::TextButton::buttonColourId, UI::bgCard);
+	keyLockBtn.setColour(juce::TextButton::buttonOnColourId, theme.withAlpha(0.85f));
+	keyLockBtn.setColour(juce::TextButton::textColourOffId, UI::textPrimary);
+	keyLockBtn.setColour(juce::TextButton::textColourOnId, UI::bgRoot);
+	keyLockBtn.setTooltip("Key Lock - keep musical pitch unchanged when shifting tempo");
+	keyLockBtn.addListener(this);
+	jogWheelContainer.addAndMakeVisible(keyLockBtn);
+	updateKeyLockButtonVisual();
+
+	nudgeMinusListener.owner = this;
+	nudgeMinusListener.delta = -0.02;
+	tempoNudgeMinusBtn.setColour(juce::TextButton::buttonColourId, UI::bgCard);
+	tempoNudgeMinusBtn.setColour(juce::TextButton::textColourOffId, UI::textPrimary);
+	tempoNudgeMinusBtn.setTooltip("Nudge tempo -2% while held");
+	tempoNudgeMinusBtn.addMouseListener(&nudgeMinusListener, false);
+	jogWheelContainer.addAndMakeVisible(tempoNudgeMinusBtn);
+
+	nudgePlusListener.owner = this;
+	nudgePlusListener.delta = +0.02;
+	tempoNudgePlusBtn.setColour(juce::TextButton::buttonColourId, UI::bgCard);
+	tempoNudgePlusBtn.setColour(juce::TextButton::textColourOffId, UI::textPrimary);
+	tempoNudgePlusBtn.setTooltip("Nudge tempo +2% while held");
+	tempoNudgePlusBtn.addMouseListener(&nudgePlusListener, false);
+	jogWheelContainer.addAndMakeVisible(tempoNudgePlusBtn);
 
 	jogWheelContainer.addAndMakeVisible(playButton);
 	jogWheelContainer.addAndMakeVisible(speedSlider);
@@ -122,8 +181,8 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	// Speed deviation label - static strip above the speed slider.
 	bpmPercentLabel.setEditable(false);
 	bpmPercentLabel.setJustificationType(juce::Justification::centred);
-	bpmPercentLabel.setFont(juce::Font(juce::FontOptions(10.0f)).boldened());
-	bpmPercentLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+	bpmPercentLabel.setFont(juce::Font(juce::FontOptions(UI::kFontSmall)).boldened());
+	bpmPercentLabel.setColour(juce::Label::textColourId, UI::textPrimary);
 	bpmPercentLabel.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
 	bpmPercentLabel.setVisible(false);
 	jogWheelContainer.addAndMakeVisible(bpmPercentLabel);
@@ -168,8 +227,7 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	};
 	mixerContainer.addAndMakeVisible(*queueWidget);
 
-	speedSlider.setRange(0.5, 2.0);
-	speedSlider.setSkewFactorFromMidPoint(1.0); // 1.0 sits at the visual centre of a 50%–200% range
+	applyTempoRange(tempoRangePercent, false);
 	// Transparent track background so the deck panel shows through (no dark pill fill).
 	speedSlider.setColour(juce::Slider::backgroundColourId, juce::Colours::transparentBlack);
 	lowBandFilter.setRange(0.0, 2.0);
@@ -233,7 +291,7 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	lowBandFilter.setValue(1);
 	midBandFilter.setValue(1);
 	highBandFilter.setValue(1);
-	speedSlider.setValue(1);
+	speedSlider.setValue(0.0, juce::dontSendNotification);
 
 	playButton.addListener(this);
 	loadButton.addListener(this);
@@ -361,7 +419,7 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 					if (syncManager->isMaster(deckIndex))
 						syncManager->setMaster(BeatSyncManager::MasterDeck::None);
 					syncManager->setSlaveMultiplier(deckIndex, 1.0);
-					speedSlider.setValue(1.0, juce::sendNotification);
+					speedSlider.setValue(0.0, juce::sendNotification);
 				}
 			});
 	});
@@ -682,6 +740,15 @@ DeckGUI::DeckGUI(DJAudioPlayer* _player, juce::AudioFormatManager& formatManager
 	// default tab). Must run after `player` is bound because tile callbacks
 	// post FxSelect / FxSetEngaged commands through `player->postCommand()`.
 	buildFxPanels();
+
+	// Plan 13 (M26): restore persisted deck sub-panel tab (0=Effects, 1=Beat jump, 2=Grid).
+	const int savedTab = AppSettings::loadDeckActiveTab(deckIndex);
+	if (savedTab == 1)
+		buttonClicked(&jumpTabButton);
+	else if (savedTab == 2)
+		buttonClicked(&gridTabButton);
+	else
+		buttonClicked(&beatFxTabButton);
 }
 
 /**
@@ -834,11 +901,19 @@ void DeckGUI::resized()
 		jb.removeFromBottom(gap);
 
 		// Speed slider lives on the INNER edge of the deck (toward crossfader).
-		const int speedColW = juce::jmax(28, jb.getWidth() / 7);
+		const int speedColW = juce::jmax(52, jb.getWidth() / 6);
 		auto speedCol = isDeck2 ? jb.removeFromLeft(speedColW)
 		                        : jb.removeFromRight(speedColW);
+		keyLockBtn.setBounds(speedCol.removeFromTop(UI::kMinControlHeight));
+		speedCol.removeFromTop(2);
+		tempoRangeBtn.setBounds(speedCol.removeFromTop(24));
+		speedCol.removeFromTop(2);
+		bpmPercentLabel.setBounds(speedCol.removeFromTop(16));
+		auto nudgeRow = speedCol.removeFromBottom(24);
+		tempoNudgeMinusBtn.setBounds(nudgeRow.removeFromLeft(nudgeRow.getWidth() / 2 - 1));
+		nudgeRow.removeFromLeft(2);
+		tempoNudgePlusBtn.setBounds(nudgeRow);
 		speedLabel.setBounds(speedCol.removeFromBottom(UI::kKnobLabelHeight + 2));
-		bpmPercentLabel.setBounds(speedCol.removeFromTop(14));
 		speedSlider.setBounds(speedCol);
 
 		// Centre the jog wheel as the largest square fitting the remaining area,
@@ -862,16 +937,20 @@ void DeckGUI::resized()
 		const int cuePtY      = loadButton.getBottom() + gap + verticalGap / 2;
 		cuePointBtn.setBounds(jogRect.getX() - btnSz - gap,    cuePtY,                               btnSz, btnSz);
 
-		// BPM block: centred in the vertical strip between top and bottom corner
+		// BPM and time block: centred in the vertical strip between top and bottom corner
 		// buttons, always on the right-side jog wheel column.
-		const int bpmH    = 13 + 10; // value (13 px) + percent (10 px)
-		const int bpmColX = cueButton.getX();
-		const int bpmColW = cueButton.getWidth();
+		const int bpmH    = 18;
+		const int timeH   = 28;
+		const int subTimeH = 14;
+		const int blockH  = bpmH + timeH + subTimeH;
+		const int bpmColX = cueButton.getX() - 12;
+		const int bpmColW = cueButton.getWidth() + 24;
 		const int midTop  = cueButton.getBottom();
 		const int midBot  = fastSyncBtn.getY();
-		const int bpmY    = midTop + (midBot - midTop - bpmH) / 2;
-		bpmValueLabel.setBounds(bpmColX, bpmY, bpmColW, 13);
-		// bpmPercentLabel is positioned dynamically above the speed slider thumb.
+		const int blockY  = midTop + juce::jmax(0, (midBot - midTop - blockH) / 2);
+		bpmValueLabel.setBounds(bpmColX, blockY, bpmColW, bpmH);
+		timePrimaryLabel.setBounds(bpmColX, blockY + bpmH, bpmColW, timeH);
+		timeSecondaryLabel.setBounds(bpmColX, blockY + bpmH + timeH, bpmColW, subTimeH);
 
 		// Low / Mid / High knobs: 3 equal columns spanning the EQ row.
 		const int eqColW = eqRow.getWidth() / 3;
@@ -1128,6 +1207,7 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		setBeatFxControlsVisible(false);
 		setReleaseFxControlsVisible(false);
 		updateGridBpmDisplay();
+		AppSettings::saveDeckActiveTab(deckIndex, 2);
 	}
 
 	if (button == &jumpTabButton) {
@@ -1150,6 +1230,7 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		setPadFxControlsVisible(false);
 		setBeatFxControlsVisible(false);
 		setReleaseFxControlsVisible(false);
+		AppSettings::saveDeckActiveTab(deckIndex, 1);
 	}
 
 	if (button == &loopTabButton) {
@@ -1249,6 +1330,7 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		hideAllPanels();
 		setPadFxControlsVisible(true);
 		refreshFxUi();
+		AppSettings::saveDeckActiveTab(deckIndex, 0);
 	}
 
 	if (button == &beatFxTabButton) {
@@ -1260,6 +1342,7 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		hideAllPanels();
 		setBeatFxControlsVisible(true);
 		refreshFxUi();
+		AppSettings::saveDeckActiveTab(deckIndex, 0);
 	}
 
 	if (button == &releaseFxTabButton) {
@@ -1271,6 +1354,28 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 		hideAllPanels();
 		setReleaseFxControlsVisible(true);
 		refreshFxUi();
+		AppSettings::saveDeckActiveTab(deckIndex, 0);
+	}
+
+	if (button == &keyLockBtn) {
+		Control::Action a;
+		a.id   = Control::ActionId::KeyLock;
+		a.deck = deckIndex;
+		dispatchAction(a);
+		updateKeyLockButtonVisual();
+	}
+
+	if (button == &tempoRangeBtn) {
+		juce::PopupMenu menu;
+		menu.addItem(6,  juce::String::fromUTF8("\xc2\xb1" "6%"),  true, tempoRangePercent == 6);
+		menu.addItem(10, juce::String::fromUTF8("\xc2\xb1" "10%"), true, tempoRangePercent == 10);
+		menu.addItem(16, juce::String::fromUTF8("\xc2\xb1" "16%"), true, tempoRangePercent == 16);
+		menu.addItem(50, juce::String::fromUTF8("\xc2\xb1" "50%"), true, tempoRangePercent == 50);
+		menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(tempoRangeBtn),
+			[this](int result) {
+				if (result == 6 || result == 10 || result == 16 || result == 50)
+					applyTempoRange(result, true);
+			});
 	}
 
 	if (button == &beatFxOnButton) {
@@ -1317,7 +1422,7 @@ void DeckGUI::buttonClicked(juce::Button* button) {
 			if (syncManager->isMaster(deckIndex))
 				syncManager->setMaster(BeatSyncManager::MasterDeck::None);
 			syncManager->setSlaveMultiplier(deckIndex, 1.0);
-			speedSlider.setValue(1.0, juce::sendNotification);
+			speedSlider.setValue(0.0, juce::sendNotification);
 		}
 	}
 
@@ -1504,7 +1609,7 @@ void DeckGUI::mouseDown(const juce::MouseEvent& event) {
 		menu.showMenuAsync(juce::PopupMenu::Options(),
 			[this](int result) {
 				if (result == 1)
-					speedSlider.setValue(1.0, juce::sendNotification);
+					speedSlider.setValue(0.0, juce::sendNotification);
 			});
 		return;
 	}
@@ -1594,10 +1699,11 @@ void DeckGUI::mouseDown(const juce::MouseEvent& event) {
 void DeckGUI::sliderValueChanged(juce::Slider* slider) {
 
 	if (slider == &speedSlider) {
+		const double ratio = speedSliderValToRatio(slider->getValue());
 		Control::Action a;
 		a.id    = Control::ActionId::Tempo;
 		a.deck  = deckIndex;
-		a.value = Control::tempoToNormalized(slider->getValue());
+		a.value = Control::tempoToNormalized(ratio);
 		dispatchAction(a);
 	}
 
@@ -1737,14 +1843,20 @@ void DeckGUI::timerCallback() {
 
 	double speedRatio = player->getSpeedRatio();
 	{
-		const bool nonZero = std::abs(speedRatio - 1.0) > 0.001;
+		const double pct = (speedRatio - 1.0) * 100.0;
+		const bool nonZero = std::abs(pct) >= 0.005;
+		const bool outOfRange = std::abs(pct) > (double) tempoRangePercent + 0.001;
+		tempoOutOfRange = outOfRange;
+		speedSlider.setColour(juce::Slider::trackColourId,
+			outOfRange ? UI::accentWarning : UI::borderStrong);
+
 		if (nonZero)
 		{
-			double pct = (speedRatio - 1.0) * 100.0;
 			juce::String sign = pct > 0.0 ? "+" : "";
-			bpmPercentLabel.setText(sign + juce::String(pct, 1) + "%", juce::dontSendNotification);
-			const auto textCol = pct > 0.0 ? juce::Colour(0x66, 0xff, 0x88)
-			                                : juce::Colour(0xff, 0x66, 0x66);
+			bpmPercentLabel.setText(sign + juce::String(pct, 2) + "%", juce::dontSendNotification);
+			const auto textCol = outOfRange ? UI::accentWarning
+			                   : (pct > 0.0 ? juce::Colour(0x66, 0xff, 0x88)
+			                                : juce::Colour(0xff, 0x66, 0x66));
 			bpmPercentLabel.setColour(juce::Label::textColourId, textCol);
 			bpmPercentLabel.setVisible(true);
 		}
@@ -1753,6 +1865,38 @@ void DeckGUI::timerCallback() {
 			bpmPercentLabel.setVisible(false);
 		}
 	}
+
+	// Plan 13 (M22): update large remaining/elapsed time display with tempo-adjusted remaining.
+	{
+		const double lenSecs = player->getLengthInSeconds();
+		const double elapsedSecs = juce::jlimit(0.0, lenSecs, player->getPositionRelative() * lenSecs);
+		const double safeRate = juce::jmax(0.05, speedRatio);
+		const double remainingSecs = lenSecs > 0.0 ? juce::jmax(0.0, (lenSecs - elapsedSecs) / safeRate) : 0.0;
+
+		remainingWarningActive  = (lenSecs > 0.0 && remainingSecs <= 30.0);
+		remainingCriticalActive = (lenSecs > 0.0 && remainingSecs <= 10.0);
+
+		if (++blinkTickCounter >= 8)
+		{
+			blinkTickCounter = 0;
+			blinkPhaseOn = ! blinkPhaseOn;
+		}
+
+		const juce::String elapsedStr   = formatTime(elapsedSecs);
+		const juce::String remainingStr = "-" + formatTime(remainingSecs);
+
+		timePrimaryLabel.setText(showRemainingTime ? remainingStr : elapsedStr, juce::dontSendNotification);
+		timeSecondaryLabel.setText(showRemainingTime ? elapsedStr : remainingStr, juce::dontSendNotification);
+
+		juce::Colour mainCol = UI::textPrimary;
+		if (remainingCriticalActive)
+			mainCol = blinkPhaseOn ? UI::accentWarning : UI::accentWarning.withAlpha(0.25f);
+		else if (remainingWarningActive)
+			mainCol = UI::accentWarning;
+		timePrimaryLabel.setColour(juce::Label::textColourId, mainCol);
+	}
+
+	updateKeyLockButtonVisual();
 
 	// Update beat grid data on waveform displays
 	const BeatGrid& grid = player->getBeatGrid();
@@ -2387,7 +2531,7 @@ double DeckGUI::getEffectiveBpm() const noexcept
 	const double baseBpm = player->getBeatGrid().bpm;
 	if (baseBpm <= 0.0)
 		return 0.0;
-	return baseBpm * speedSlider.getValue();
+	return baseBpm * speedSliderValToRatio(speedSlider.getValue());
 }
 
 void DeckGUI::setQueueTracks(const std::vector<track>& tracks)
@@ -2597,8 +2741,9 @@ void DeckGUI::syncStateChanged() {
 		speedSlider.setEnabled(true);
 
 	double sr = player->getSpeedRatio();
-	if (std::abs(speedSlider.getValue() - sr) > 1e-4)
-		speedSlider.setValue(sr, juce::dontSendNotification);
+	const double sliderTarget = ratioToSpeedSliderVal(sr);
+	if (std::abs(speedSlider.getValue() - sliderTarget) > 1e-3)
+		speedSlider.setValue(sliderTarget, juce::dontSendNotification);
 
 	// Master can't simultaneously be a slave: disable the SYNC engage button.
 	syncEngageBtn.setEnabled(!isMaster);
@@ -3381,9 +3526,97 @@ void DeckGUI::dispatchAction(const Control::Action& action)
 
 void DeckGUI::setSpeedSliderSilently(double speedRatio)
 {
-	const double clamped = juce::jlimit(Control::kManualTempoMin, Control::kManualTempoMax, speedRatio);
-	if (std::abs(speedSlider.getValue() - clamped) > 1e-5)
-		speedSlider.setValue(clamped, juce::dontSendNotification);
+	const double sliderVal = ratioToSpeedSliderVal(speedRatio);
+	if (std::abs(speedSlider.getValue() - sliderVal) > 1e-4)
+		speedSlider.setValue(sliderVal, juce::dontSendNotification);
+}
+
+// ── Plan 13 helpers ──────────────────────────────────────────────────────────
+
+double DeckGUI::speedSliderValToRatio(double sliderVal) const noexcept
+{
+	const double pct = tempoFaderInverted ? -sliderVal : sliderVal;
+	return juce::jlimit(0.5, 1.5, 1.0 + pct * 0.01);
+}
+
+double DeckGUI::ratioToSpeedSliderVal(double ratio) const noexcept
+{
+	const double pct = (ratio - 1.0) * 100.0;
+	const double val = tempoFaderInverted ? -pct : pct;
+	return juce::jlimit((double) -tempoRangePercent, (double) tempoRangePercent, val);
+}
+
+void DeckGUI::applyTempoRange(int percent, bool persist)
+{
+	tempoRangePercent = (percent <= 6) ? 6 : (percent <= 10) ? 10 : (percent <= 16) ? 16 : 50;
+	if (persist)
+		AppSettings::saveTempoRangePercent(deckIndex, tempoRangePercent);
+
+	const double currentRatio = player != nullptr ? player->getSpeedRatio() : 1.0;
+	speedSlider.setRange((double) -tempoRangePercent, (double) tempoRangePercent, 0.01);
+	speedSlider.setValue(ratioToSpeedSliderVal(currentRatio), juce::dontSendNotification);
+	tempoRangeBtn.setButtonText(juce::String::fromUTF8("\xc2\xb1") + juce::String(tempoRangePercent) + "%");
+}
+
+void DeckGUI::setTempoRangePercent(int percent)
+{
+	applyTempoRange(percent, true);
+}
+
+void DeckGUI::setTempoFaderInverted(bool inverted)
+{
+	if (tempoFaderInverted == inverted)
+		return;
+	tempoFaderInverted = inverted;
+	const double currentRatio = player != nullptr ? player->getSpeedRatio() : 1.0;
+	speedSlider.setValue(ratioToSpeedSliderVal(currentRatio), juce::dontSendNotification);
+}
+
+void DeckGUI::toggleTimeDisplayMode()
+{
+	showRemainingTime = ! showRemainingTime;
+	AppSettings::saveDeckShowRemainingTime(deckIndex, showRemainingTime);
+}
+
+void DeckGUI::updateKeyLockButtonVisual()
+{
+	const bool on = player != nullptr && player->isKeyLockEnabled();
+	if (keyLockBtn.getToggleState() != on)
+		keyLockBtn.setToggleState(on, juce::dontSendNotification);
+	keyLockBtn.setButtonText(on ? "KEY ON" : "KEY");
+}
+
+void DeckGUI::promptTargetBpm()
+{
+	if (player == nullptr)
+		return;
+	const double baseBpm = player->getBeatGrid().bpm;
+	if (baseBpm <= 0.0)
+		return;
+
+	auto* window = new juce::AlertWindow("Set Target BPM",
+		"Enter target BPM for Deck " + juce::String(deckIndex + 1) + ":",
+		juce::MessageBoxIconType::NoIcon);
+	window->addTextEditor("bpm", juce::String(player->getCurrentBpm(), 2), "BPM:");
+	window->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
+	window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+	window->enterModalState(true,
+		juce::ModalCallbackFunction::create([this, window, baseBpm](int result) {
+			if (result == 1)
+			{
+				const double target = window->getTextEditorContents("bpm").trim().getDoubleValue();
+				if (target > 20.0 && target < 300.0)
+				{
+					const double ratio = target / baseBpm;
+					Control::Action a;
+					a.id    = Control::ActionId::Tempo;
+					a.deck  = deckIndex;
+					a.value = Control::tempoToNormalized(ratio);
+					dispatchAction(a);
+					setSpeedSliderSilently(ratio);
+				}
+			}
+		}), true);
 }
 
 Control::DeckState DeckGUI::getDeckState() const

@@ -39,6 +39,7 @@ struct DeckState
     bool   clipping         = false;
 
     double speedRatio  = 1.0;
+    bool   keyLockOn   = false;
     double detectedBpm = 0.0;
     double currentBpm  = 0.0;
     double trimDb      = 0.0;

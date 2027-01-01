@@ -2,6 +2,37 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.19] - 2027-01-01
+
+Plan 13 – Deck UI and tempo control (`H39`, `M22`, `M25`, `M26`).
+
+### Added
+- **Key lock processor (`src/core/audio/KeyLock.h`, `src/core/audio/DJAudioPlayer.{h,cpp}`):**
+  - Added a real-time-safe, zero-allocation stereo Hann-windowed granular pitch shifter (`KeyLockProcessor`) to keep musical pitch unchanged when tempo is adjusted.
+  - Smoothly crossfades on toggle (~10 ms), automatically bypasses while scratching or at 0 % tempo (`|ratio - 1.0| < 0.0005`), and exposes `getKeyLockLatencySeconds()`.
+  - Added `ActionId::KeyLock` (`src/core/control/Actions.h`, `src/core/control/DeckState.h`, `src/core/control/DeckController.cpp`) and a `"KEY"` / `"KEY ON"` deck button.
+- **Precise tempo slider & controls (`src/ui/decks/DeckGUI.{h,cpp}`):**
+  - Converted the deck tempo slider to percent deviation with selectable ranges (`±6`, `±10`, `±16`, `±50 %`, default `±10 %`, persisted per deck).
+  - Highlighted out-of-range sync tempos on the slider track and percent label in warning orange (`UI::accentWarning`) while showing the real 2-decimal percentage.
+  - Added `0.01 %` Shift-drag fine mode, `0.05 %` mouse-wheel stepping, double-click reset to `0.00 %`, click-to-type target BPM prompt on `bpmValueLabel`, and momentary `±2 %` nudge buttons.
+  - Added a persisted tempo fader direction setting (`down = faster`, DJ hardware convention, enabled by default) in `AppSettings` and `SettingsPanel`.
+- **Large remaining/elapsed time readout (`src/core/data/Track.h`, `src/ui/decks/DeckGUI.{h,cpp}`):**
+  - Added whole-number `formatTime(double seconds)` helper and fixed `track::getLengthString()` for durations >= 1 hour.
+  - Added clickable large (`24 px`) and secondary (`12 px`) time labels swapping between remaining (tempo-adjusted) and elapsed time, persisted per deck.
+  - Added near-end warnings: turns orange (`UI::accentWarning`) at `<= 30 s` remaining and blinks at `<= 10 s` remaining.
+- **Plan 13 persistence & settings (`src/core/data/AppSettings.{h,cpp}`, `src/ui/settings/SettingsPanel.{h,cpp}`, `src/MainComponent.cpp`):**
+  - Added persisted settings for per-deck tempo range, tempo fader direction, interface size (`80–150 %` via `juce::Desktop::setGlobalScaleFactor`), active deck sub-panel tab, and primary time display mode.
+- **Plan 13 unit tests (`tests/EngineTests.cpp`):**
+  - Added tests for `formatTime()` (0, 59, 60, 3599, 3600, 7325 s), `+3.27 %` tempo conversion round-trip, and `ActionId::KeyLock` toggle state.
+
+### Changed
+- **Typography, contrast & minimum control heights (`src/utilities/UIConstants.h`, `src/ui/settings/CustomLookAndFeel.cpp`):**
+  - Centralised font sizes (`kFontSmall = 12`, `kFontNormal = 14`, `kFontTitle = 18`, `kFontNumber = 24`) and minimum heights (`kMinControlHeight = 28`, `kMinHotCueHeight = 36`, `kMinTransportHeight = 36`, `kMinListRowHeight = 24`).
+  - Improved `UI::textSecondary` and `UI::textDisabled` contrast on dark surfaces to clear `4.5:1`.
+  - Updated active `KEY` button to change text (`"KEY"` / `"KEY ON"`) as well as colour.
+- **Persisted deck tab selection (`src/ui/decks/DeckGUI.cpp`):**
+  - Remembered the selected sub-panel tab (`Effects`, `Beat jump`, or `Grid`) per deck across restarts.
+
 ## [0.9.18] - 2027-01-01
 
 Plan 12 – Waveforms and loading speed (`H35`, `H36`, `H42`, `M24`).

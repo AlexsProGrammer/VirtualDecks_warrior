@@ -8,6 +8,7 @@
 #include "../effects/FxChain.h"
 #include "TrackBuffer.h"
 #include "TrackSource.h"
+#include "KeyLock.h"
 
 /**
  * Definition of a DJAudioplayer
@@ -124,6 +125,21 @@ public:
 	void setPitchBendDelta(double deltaRatio) noexcept
 	{
 		pitchBendDelta.store(juce::jlimit(-0.2, 0.2, deltaRatio), std::memory_order_release);
+	}
+
+	/// Plan 13 (H39): toggle key lock (pitch-preserving tempo change).
+	void setKeyLockEnabled(bool enabled) noexcept
+	{
+		keyLockEnabled.store(enabled, std::memory_order_release);
+	}
+	bool isKeyLockEnabled() const noexcept
+	{
+		return keyLockEnabled.load(std::memory_order_acquire);
+	}
+	/// Extra latency in seconds introduced when key lock is currently engaged.
+	double getKeyLockLatencySeconds() const noexcept
+	{
+		return keyLock.getLatencySeconds();
 	}
 
 	/// Set playback position in seconds (queued event).
@@ -270,6 +286,7 @@ public:
 	std::atomic<double> trimDbTarget       { 0.0 };
 	std::atomic<double> speedTarget        { 1.0 };
 	std::atomic<double> pitchBendDelta     { 0.0 };
+	std::atomic<bool>   keyLockEnabled     { false };
 	std::atomic<double> eqLowTarget        { 1.0 };
 	std::atomic<double> eqMidTarget        { 1.0 };
 	std::atomic<double> eqHighTarget       { 1.0 };
@@ -381,6 +398,9 @@ private:
 
 	// Last applied speed ratio on audio thread
 	double appliedSpeedRatio = 1.0;
+
+	// Key lock granular pitch-shifter (auto-bypasses while scratching or at 0%)
+	KeyLockProcessor keyLock;
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DJAudioPlayer)
 };

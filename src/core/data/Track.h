@@ -1,6 +1,23 @@
 
-#include <JuceHeader.h>
 #pragma once
+#include <JuceHeader.h>
+#include <cmath>
+
+/**
+ * Format a duration or position in seconds as "M:SS" or "H:MM:SS" using
+ * whole-number arithmetic so durations >= 1 hour never wrap seconds (Plan 13, M22).
+ */
+inline juce::String formatTime(double seconds)
+{
+	if (! std::isfinite(seconds))
+		return "0:00";
+	const int total = juce::jmax(0, (int) std::floor(seconds));
+	const int h = total / 3600;
+	const int m = (total / 60) % 60;
+	const int s = total % 60;
+	return h > 0 ? juce::String::formatted("%d:%02d:%02d", h, m, s)
+	             : juce::String::formatted("%d:%02d", m, s);
+}
 
 /**
  * Definition of a track struct
@@ -51,44 +68,19 @@ struct track {
 		* @return A song length in a string format
 	*/
 	static std::string getLengthString(double songLength, bool regularUpdate = false) {
-		std::string time = "";
-		int hour = std::floor(songLength / 3600);
-		int min = std::floor((songLength - ((double)hour * 3600)) / 60);
-		double sec = std::floor((songLength - ((double)min * 60)) * 100) / 100;
-		int miniSec = std::floor((sec - std::floor(sec)) * 100);
-		if (!regularUpdate) {
-			if (hour < 10) {
-				time += "0" + std::to_string(hour) + ":";
-			}
-			else {
-				time += std::to_string(hour) + ":";
-			}
-		}
+		if (! std::isfinite(songLength) || songLength < 0.0)
+			songLength = 0.0;
 
-		if (min < 10) {
-			time += "0" + std::to_string(min) + ":";
-		}
-		else {
-			time += std::to_string(min) + ":";
-		}
+		if (! regularUpdate)
+			return formatTime(songLength).toStdString();
 
-		if (sec < 10) {
-			time += "0" + std::to_string((int)sec);
-		}
-		else {
-			time += std::to_string((int)sec);
-		}
+		const int totalCenti = juce::jmax(0, (int) std::floor(songLength * 100.0 + 1e-6));
+		const int totalSecs  = totalCenti / 100;
+		const int centi      = totalCenti % 100;
+		const int min        = (totalSecs / 60) % 60;
+		const int sec        = totalSecs % 60;
 
-		if (regularUpdate) {
-			if (miniSec < 10) {
-				time += ":0" + std::to_string(miniSec);
-			}
-			else {
-				time += ":" + std::to_string(miniSec);
-			}
-		}
-
-		return time;
+		return juce::String::formatted("%02d:%02d:%02d", min, sec, centi).toStdString();
 	};
 
 	//==============================================================================

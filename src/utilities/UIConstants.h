@@ -36,11 +36,11 @@ namespace UI
 	/// Primary (high-contrast) text - soft white, easier on the eye than pure white.
 	inline const juce::Colour textPrimary   = juce::Colour::fromRGB(0xF5, 0xF5, 0xF7);
 
-	/// Secondary text - labels, placeholders, units.
-	inline const juce::Colour textSecondary = juce::Colour::fromRGB(0x9A, 0x9A, 0xA5);
+	/// Secondary text - labels, placeholders, units (>= 4.5:1 contrast on cards).
+	inline const juce::Colour textSecondary = juce::Colour::fromRGB(0xB0, 0xB0, 0xBC);
 
-	/// Disabled text.
-	inline const juce::Colour textDisabled  = juce::Colour::fromRGB(0x5A, 0x5A, 0x65);
+	/// Disabled text (>= 4.5:1 contrast on bgRoot/bgSurface/bgCard).
+	inline const juce::Colour textDisabled  = juce::Colour::fromRGB(0x8D, 0x8D, 0x9B);
 
 	/// Deck 1 accent - vibrant neon-leaning sky blue (slightly darker than aqua).
 	inline const juce::Colour deck1Accent  = juce::Colour::fromRGB(0x1F, 0xB8, 0xFF);
@@ -78,6 +78,20 @@ namespace UI
 	inline constexpr int kKnobLabelHeight  = 14;  ///< Label below a knob.
 
 	inline constexpr int kButtonHeight     = 28;  ///< Standard rounded button height.
+
+	// =========================================================================
+	// Typography & minimum touch/click targets (Plan 13, M25).
+	// =========================================================================
+
+	inline constexpr float kFontSmall        = 12.0f; ///< Compact labels, badges, secondary info.
+	inline constexpr float kFontNormal       = 14.0f; ///< Body text, buttons, menus.
+	inline constexpr float kFontTitle        = 18.0f; ///< Section headings and track title.
+	inline constexpr float kFontNumber       = 24.0f; ///< Large readouts (time, BPM).
+
+	inline constexpr int kMinControlHeight   = 28; ///< Minimum height for standard controls.
+	inline constexpr int kMinHotCueHeight    = 36; ///< Minimum height for hot cue pads.
+	inline constexpr int kMinTransportHeight = 36; ///< Minimum height for transport buttons.
+	inline constexpr int kMinListRowHeight   = 24; ///< Minimum height for library/queue rows.
 
 	// =========================================================================
 	// Layout - responsive deck architecture metrics.

@@ -65,6 +65,7 @@ DeckState DeckController::getState() const
     s.rmsLevel         = player->getRMSLevel();
     s.clipping         = player->isClipping();
     s.speedRatio       = player->getSpeedRatio();
+    s.keyLockOn        = player->isKeyLockEnabled();
     s.detectedBpm      = player->getDetectedBpm();
     s.currentBpm       = player->getCurrentBpm();
     s.trimDb           = player->getTrimDb();
@@ -158,6 +159,13 @@ void DeckController::perform(const Action& action)
         case ActionId::TempoReset:
             if (action.pressed)
                 handleTempo(0.5, false); // normalized 0.5 => ratio 1.0
+            break;
+        case ActionId::KeyLock:
+            if (action.pressed && player != nullptr)
+            {
+                const bool next = ! player->isKeyLockEnabled();
+                player->setKeyLockEnabled(next);
+            }
             break;
         case ActionId::Sync:
             if (action.pressed && onSyncToggle)

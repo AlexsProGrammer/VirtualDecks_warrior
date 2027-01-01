@@ -181,6 +181,18 @@ public:
 	/// Update the speed slider visually without firing sliderValueChanged.
 	void setSpeedSliderSilently(double speedRatio);
 
+	/// Plan 13 (H39): configure tempo fader range (±6/±10/±16/±50 %) and direction.
+	void setTempoRangePercent(int percent);
+	int  getTempoRangePercent() const noexcept { return tempoRangePercent; }
+	void setTempoFaderInverted(bool inverted);
+
+	/// Plan 13 (M22): toggle whether the big readout shows remaining or elapsed time.
+	void toggleTimeDisplayMode();
+
+	/// Plan 13 (H39): returns true when track has <= 30 s remaining (warning) or <= 10 s (critical).
+	bool isNearTrackEnd() const noexcept { return remainingWarningActive; }
+	bool isTrackEndCritical() const noexcept { return remainingCriticalActive; }
+
 	/// Return the current unified deck state snapshot.
 	Control::DeckState getDeckState() const;
 
@@ -469,15 +481,98 @@ public:
 	/// juce::Label to label the BPM slider
 	juce::Label speedLabel{ "SPEED", "SPEED" };
 
-	/// Slider subclass that ignores right-click mouse events so right-click only opens the context menu.
+	/// Slider subclass for precise tempo control (Plan 13, H39):
+	///   - Ignores right-click so right-click only opens the context menu.
+	///   - Double-click resets to 0.00 %.
+	///   - Mouse wheel steps by 0.05 % (0.01 % with Shift).
+	///   - Slider value represents percent deviation (or negated when down = faster).
 	struct SpeedSlider : public juce::Slider {
 		SpeedSlider() : juce::Slider(juce::Slider::SliderStyle::LinearVertical, juce::Slider::TextEntryBoxPosition::NoTextBox) {}
 		void mouseDown(const juce::MouseEvent& e) override { if (!e.mods.isPopupMenu()) juce::Slider::mouseDown(e); }
-		void mouseDrag(const juce::MouseEvent& e) override { if (!e.mods.isPopupMenu()) juce::Slider::mouseDrag(e); }
+		void mouseDrag(const juce::MouseEvent& e) override
+		{
+			if (e.mods.isPopupMenu())
+				return;
+			setVelocityBasedMode(e.mods.isShiftDown());
+			juce::Slider::mouseDrag(e);
+		}
+		void mouseDoubleClick(const juce::MouseEvent& e) override
+		{
+			if (!e.mods.isPopupMenu())
+				setValue(0.0, juce::sendNotificationSync);
+		}
+		void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+		{
+			if (std::abs(wheel.deltaY) < 1e-6f)
+				return;
+			const double step = e.mods.isShiftDown() ? 0.01 : 0.05;
+			const double dir  = wheel.deltaY > 0.0f ? 1.0 : -1.0;
+			setValue(juce::jlimit(getMinimum(), getMaximum(), getValue() + dir * step), juce::sendNotificationSync);
+		}
 	};
 
-	/// SpeedSlider to adjust the resampled speed(BPM) of the audio source.
+	/// SpeedSlider to adjust the tempo deviation in percent.
 	SpeedSlider speedSlider;
+
+	/// Plan 13 (H39): tempo control helpers and widgets.
+	int  tempoRangePercent  = 10;
+	bool tempoFaderInverted = true;
+	bool tempoOutOfRange    = false;
+	double speedSliderValToRatio(double sliderVal) const noexcept;
+	double ratioToSpeedSliderVal(double ratio) const noexcept;
+	void applyTempoRange(int percent, bool persist);
+	void promptTargetBpm();
+	void updateKeyLockButtonVisual();
+
+	juce::TextButton keyLockBtn         { "KEY" };
+	juce::TextButton tempoRangeBtn      { juce::String::fromUTF8("\xc2\xb1" "10%") };
+	juce::TextButton tempoNudgeMinusBtn { "-" };
+	juce::TextButton tempoNudgePlusBtn  { "+" };
+
+	struct NudgeButtonListener : public juce::MouseListener
+	{
+		DeckGUI* owner = nullptr;
+		double delta = 0.0;
+		void mouseDown(const juce::MouseEvent&) override
+		{
+			if (owner != nullptr && owner->player != nullptr)
+				owner->player->setPitchBendDelta(delta);
+		}
+		void mouseUp(const juce::MouseEvent&) override
+		{
+			if (owner != nullptr && owner->player != nullptr)
+				owner->player->setPitchBendDelta(0.0);
+		}
+		void mouseExit(const juce::MouseEvent& e) override
+		{
+			if (e.mods.isAnyMouseButtonDown() && owner != nullptr && owner->player != nullptr)
+				owner->player->setPitchBendDelta(0.0);
+		}
+	};
+	NudgeButtonListener nudgeMinusListener;
+	NudgeButtonListener nudgePlusListener;
+
+	/// Plan 13 (M22): large remaining/elapsed time display with end-of-track warning.
+	bool showRemainingTime       = true;
+	bool remainingWarningActive  = false;
+	bool remainingCriticalActive = false;
+	bool blinkPhaseOn            = true;
+	int  blinkTickCounter        = 0;
+
+	juce::Label timePrimaryLabel   { "TIME_MAIN", "0:00" };
+	juce::Label timeSecondaryLabel { "TIME_SUB",  "0:00" };
+
+	struct ClickableLabelListener : public juce::MouseListener
+	{
+		std::function<void()> onClick;
+		void mouseDown(const juce::MouseEvent& e) override
+		{
+			if (! e.mods.isPopupMenu() && onClick)
+				onClick();
+		}
+	};
+	ClickableLabelListener timeClickListener;
+	ClickableLabelListener bpmClickListener;
 
 	/// juce::Label to display the current BPM value
 	juce::Label bpmValueLabel{ "BPM_VAL", "---" };

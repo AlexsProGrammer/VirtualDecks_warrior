@@ -57,6 +57,9 @@ public:
 	std::function<void(bool)> onLockPlayingDeckChanged;
 	std::function<void(bool)> onOverviewClickJumpsChanged;
 
+	/// Optional callback for Plan 13 tempo fader direction toggle.
+	std::function<void(bool)> onTempoFaderInvertedChanged;
+
 	void paint(juce::Graphics& g) override;
 	void resized() override;
 
@@ -102,6 +105,9 @@ private:
 	juce::ToggleButton muteOnCuePreviewToggle{ "Mute deck on master while CUE is held" };
 	juce::ToggleButton lockPlayingDeckToggle{ "Lock playing deck (confirm before loading a new track)" };
 	juce::ToggleButton overviewClickJumpsToggle{ "Single click on overview waveform jumps while playing" };
+	juce::ToggleButton tempoFaderInvertedToggle{ "Tempo fader down = faster (DJ hardware direction)" };
+	juce::Label        interfaceScaleLabel{ "interfaceScaleLabel", "Interface size (%)" };
+	juce::Slider       interfaceScaleSlider;
 	juce::ToggleButton useOutputs34Toggle{ "Headphones on outputs 3/4 (recommended, shared clock)" };
 	juce::TextButton testHeadphonesBtn{ "Test headphones" };
 

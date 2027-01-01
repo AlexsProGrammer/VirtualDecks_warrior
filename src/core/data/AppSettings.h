@@ -225,6 +225,59 @@ namespace AppSettings
 	                   juce::StringArray& trackHashes,
 	                   juce::Array<double>& trackBpms);
 
+	// ── Plan 13 settings ──────────────────────────────────────────────────────
+
+	/**
+	 * Load per-deck tempo slider range in percent (6, 10, 16, or 50). Default 10.
+	 */
+	int loadTempoRangePercent(int deckIndex);
+
+	/**
+	 * Save per-deck tempo slider range in percent (6, 10, 16, or 50).
+	 */
+	void saveTempoRangePercent(int deckIndex, int percent);
+
+	/**
+	 * Load whether moving the tempo fader down increases tempo (DJ hardware convention).
+	 * Defaults to true.
+	 */
+	bool loadTempoFaderInverted();
+
+	/**
+	 * Save whether moving the tempo fader down increases tempo.
+	 */
+	void saveTempoFaderInverted(bool inverted);
+
+	/**
+	 * Load UI scale factor in percent (80..150). Defaults to 100.
+	 */
+	int loadInterfaceScalePercent();
+
+	/**
+	 * Save UI scale factor in percent (80..150).
+	 */
+	void saveInterfaceScalePercent(int percent);
+
+	/**
+	 * Load persisted active deck sub-panel tab (0=Effects, 1=Beat jump, 2=Grid).
+	 */
+	int loadDeckActiveTab(int deckIndex);
+
+	/**
+	 * Save persisted active deck sub-panel tab (0=Effects, 1=Beat jump, 2=Grid).
+	 */
+	void saveDeckActiveTab(int deckIndex, int tabIndex);
+
+	/**
+	 * Load whether the deck's primary large readout shows remaining time (true) or elapsed (false).
+	 */
+	bool loadDeckShowRemainingTime(int deckIndex);
+
+	/**
+	 * Save whether the deck's primary large readout shows remaining time.
+	 */
+	void saveDeckShowRemainingTime(int deckIndex, bool showRemaining);
+
 	/**
 	 * Immediately write any pending debounced settings changes to disk (Plan 10, M11).
 	 * Safe to call during shutdown.

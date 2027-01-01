@@ -115,6 +115,7 @@ void DJAudioPlayer::prepareToPlay(int samplesPerBlockExpected, double sampleRate
 	resampleSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
 	transportSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
 	streamResampleSource.prepareToPlay(samplesPerBlockExpected, sampleRate);
+	keyLock.prepare(sampleRate);
 	fxChain.prepareToPlay(samplesPerBlockExpected, sampleRate);
 	preFaderBuffer.setSize(2, juce::jmax(512, samplesPerBlockExpected), false, true, true);
 	lastPreFaderSamples = 0;
@@ -224,6 +225,17 @@ void DJAudioPlayer::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 		streamResampleSource.getNextAudioBlock(bufferToFill);
 	else
 		resampleSource.getNextAudioBlock(bufferToFill);
+
+	// 3b) Key lock (Plan 13, H39): auto-bypasses while scratching or at 0% tempo.
+	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)
+	{
+		keyLock.process(*bufferToFill.buffer,
+		                bufferToFill.startSample,
+		                bufferToFill.numSamples,
+		                targetSpeed,
+		                keyLockEnabled.load(std::memory_order_acquire),
+		                trackSource.isScratching());
+	}
 
 	// 4) Trim -> 4th-order Linkwitz-Riley EQ -> HP/LP filter.
 	if (bufferToFill.buffer != nullptr && bufferToFill.numSamples > 0)

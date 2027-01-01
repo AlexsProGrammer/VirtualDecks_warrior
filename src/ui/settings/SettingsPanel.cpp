@@ -49,6 +49,9 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 	generalPanel.addAndMakeVisible(muteOnCuePreviewToggle);
 	generalPanel.addAndMakeVisible(lockPlayingDeckToggle);
 	generalPanel.addAndMakeVisible(overviewClickJumpsToggle);
+	generalPanel.addAndMakeVisible(tempoFaderInvertedToggle);
+	generalPanel.addAndMakeVisible(interfaceScaleLabel);
+	generalPanel.addAndMakeVisible(interfaceScaleSlider);
 
 	generalHeaderLabel.setFont(juce::Font(juce::FontOptions{ 13.0f }).boldened());
 	generalHeaderLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -191,6 +194,31 @@ SettingsPanel::SettingsPanel(juce::AudioDeviceManager& masterManager,
 			onOverviewClickJumpsChanged(on);
 	};
 
+	tempoFaderInvertedToggle.setToggleState(AppSettings::loadTempoFaderInverted(), juce::dontSendNotification);
+	tempoFaderInvertedToggle.setColour(juce::ToggleButton::textColourId, juce::Colours::white);
+	tempoFaderInvertedToggle.onClick = [this]
+	{
+		const bool on = tempoFaderInvertedToggle.getToggleState();
+		AppSettings::saveTempoFaderInverted(on);
+		if (onTempoFaderInvertedChanged)
+			onTempoFaderInvertedChanged(on);
+	};
+
+	interfaceScaleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+	interfaceScaleSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+	interfaceScaleSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 56, 22);
+	interfaceScaleSlider.setRange(80.0, 150.0, 5.0);
+	interfaceScaleSlider.setTextValueSuffix(" %");
+	const int savedScale = AppSettings::loadInterfaceScalePercent();
+	interfaceScaleSlider.setValue((double) savedScale, juce::dontSendNotification);
+	juce::Desktop::getInstance().setGlobalScaleFactor((float) savedScale / 100.0f);
+	interfaceScaleSlider.onValueChange = [this]
+	{
+		const int pct = juce::jlimit(80, 150, (int) std::round(interfaceScaleSlider.getValue()));
+		AppSettings::saveInterfaceScalePercent(pct);
+		juce::Desktop::getInstance().setGlobalScaleFactor((float) pct / 100.0f);
+	};
+
 	closeButton.setColour(juce::TextButton::buttonColourId,
 	                      juce::Colour::fromRGBA(80, 80, 80, 200));
 	closeButton.setColour(juce::TextButton::textColourOffId, juce::Colours::white);
@@ -329,11 +357,17 @@ void SettingsPanel::resized()
 		muteOnCuePreviewToggle.setBounds(16, 84, generalArea.getWidth() - 32, 28);
 		lockPlayingDeckToggle.setBounds(16, 118, generalArea.getWidth() - 32, 28);
 		overviewClickJumpsToggle.setBounds(16, 152, generalArea.getWidth() - 32, 28);
+		tempoFaderInvertedToggle.setBounds(16, 186, generalArea.getWidth() - 32, 28);
+		interfaceScaleLabel.setBounds(16, 224, 150, 28);
+		interfaceScaleSlider.setBounds(170, 224, juce::jmax(120, generalArea.getWidth() - 186), 28);
 		generalHeaderLabel.setVisible(true);
 		startAtFirstHotCueToggle.setVisible(true);
 		muteOnCuePreviewToggle.setVisible(true);
 		lockPlayingDeckToggle.setVisible(true);
 		overviewClickJumpsToggle.setVisible(true);
+		tempoFaderInvertedToggle.setVisible(true);
+		interfaceScaleLabel.setVisible(true);
+		interfaceScaleSlider.setVisible(true);
 	}
 
 	if (audioPanel.isVisible()) {

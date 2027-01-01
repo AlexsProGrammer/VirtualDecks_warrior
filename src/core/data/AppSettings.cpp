@@ -545,3 +545,107 @@ int AppSettings::loadQueueState(int deckIndex,
 	}
 	return count;
 }
+
+// ── Plan 13 settings ──────────────────────────────────────────────────────────
+
+namespace
+{
+	int sanitiseTempoRangePercent(int percent) noexcept
+	{
+		if (percent <= 6)  return 6;
+		if (percent <= 10) return 10;
+		if (percent <= 16) return 16;
+		return 50;
+	}
+}
+
+int AppSettings::loadTempoRangePercent(int deckIndex)
+{
+	const juce::String attr = "deck" + juce::String(deckIndex) + "TempoRangePercent";
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return sanitiseTempoRangePercent(store.rootLocked().getIntAttribute(attr, 10));
+}
+
+void AppSettings::saveTempoRangePercent(int deckIndex, int percent)
+{
+	const juce::String attr = "deck" + juce::String(deckIndex) + "TempoRangePercent";
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(attr, sanitiseTempoRangePercent(percent));
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+bool AppSettings::loadTempoFaderInverted()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getBoolAttribute("tempoFaderInverted", true);
+}
+
+void AppSettings::saveTempoFaderInverted(bool inverted)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute("tempoFaderInverted", inverted);
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+int AppSettings::loadInterfaceScalePercent()
+{
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return juce::jlimit(80, 150, store.rootLocked().getIntAttribute("interfaceScalePercent", 100));
+}
+
+void AppSettings::saveInterfaceScalePercent(int percent)
+{
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute("interfaceScalePercent", juce::jlimit(80, 150, percent));
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+int AppSettings::loadDeckActiveTab(int deckIndex)
+{
+	const juce::String attr = "deck" + juce::String(deckIndex) + "ActiveTab";
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return juce::jlimit(0, 2, store.rootLocked().getIntAttribute(attr, 0));
+}
+
+void AppSettings::saveDeckActiveTab(int deckIndex, int tabIndex)
+{
+	const juce::String attr = "deck" + juce::String(deckIndex) + "ActiveTab";
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(attr, juce::jlimit(0, 2, tabIndex));
+	}
+	store.markDirtyAndScheduleSave();
+}
+
+bool AppSettings::loadDeckShowRemainingTime(int deckIndex)
+{
+	const juce::String attr = "deck" + juce::String(deckIndex) + "ShowRemainingTime";
+	auto& store = SettingsStore::instance();
+	juce::ScopedLock sl(store.getLock());
+	return store.rootLocked().getBoolAttribute(attr, true);
+}
+
+void AppSettings::saveDeckShowRemainingTime(int deckIndex, bool showRemaining)
+{
+	const juce::String attr = "deck" + juce::String(deckIndex) + "ShowRemainingTime";
+	auto& store = SettingsStore::instance();
+	{
+		juce::ScopedLock sl(store.getLock());
+		store.rootLocked().setAttribute(attr, showRemaining);
+	}
+	store.markDirtyAndScheduleSave();
+}

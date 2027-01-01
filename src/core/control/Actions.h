@@ -25,6 +25,7 @@ enum class ActionId
     Jog,
     Tempo,
     TempoReset,
+    KeyLock,
     Sync,
     Master,
     Quantize,
@@ -76,7 +77,7 @@ struct ActionInfo
     double      defaultValue;
 };
 
-inline constexpr std::array<ActionInfo, 38> kActionTable = {{
+inline constexpr std::array<ActionInfo, 39> kActionTable = {{
     { ActionId::PlayPause,       "Play / Pause",       ActionType::Press,    0.0, 1.0, 0.0 },
     { ActionId::Cue,             "Cue",                ActionType::Hold,     0.0, 1.0, 0.0 },
     { ActionId::HeadphoneCue,    "Headphone Cue",      ActionType::Press,    0.0, 1.0, 0.0 },
@@ -94,6 +95,7 @@ inline constexpr std::array<ActionInfo, 38> kActionTable = {{
     { ActionId::Jog,             "Jog Wheel",          ActionType::Relative,-1.0, 1.0, 0.0 },
     { ActionId::Tempo,           "Tempo",              ActionType::Control,  0.0, 1.0, 0.5 },
     { ActionId::TempoReset,      "Tempo Reset",        ActionType::Press,    0.0, 1.0, 0.0 },
+    { ActionId::KeyLock,         "Key Lock",           ActionType::Press,    0.0, 1.0, 0.0 },
     { ActionId::Sync,            "Sync",               ActionType::Press,    0.0, 1.0, 0.0 },
     { ActionId::Master,          "Master",             ActionType::Press,    0.0, 1.0, 0.0 },
     { ActionId::Quantize,        "Quantize",           ActionType::Control,  0.0, 1.0, 0.0 },

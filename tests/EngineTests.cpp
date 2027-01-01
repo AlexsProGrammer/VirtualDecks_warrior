@@ -13,6 +13,7 @@
 #include "core/data/TrackDataCache.h"
 #include "core/data/SafeFileWriter.h"
 #include "core/data/FileHasher.h"
+#include "core/data/Track.h"
 
 using namespace TestHelpers;
 
@@ -1226,6 +1227,45 @@ public:
 				expectEquals((int) loaded->levels[0].frames.size(), 4);
 				expectEquals((int) loaded->levels[0].frames[0].low, 100);
 			}
+		}
+
+		beginTest("Plan 13 (M22): formatTime handles seconds, minutes, and hours accurately");
+		{
+			expectEquals(formatTime(0.0),    juce::String("0:00"));
+			expectEquals(formatTime(59.0),   juce::String("0:59"));
+			expectEquals(formatTime(60.0),   juce::String("1:00"));
+			expectEquals(formatTime(3599.0), juce::String("59:59"));
+			expectEquals(formatTime(3600.0), juce::String("1:00:00"));
+			expectEquals(formatTime(7325.0), juce::String("2:02:05"));
+			expectEquals(formatTime(-5.0),   juce::String("0:00"));
+		}
+
+		beginTest("Plan 13 (H39): tempo percent conversion preserves +3.27% precision");
+		{
+			const double ratio = 1.0327;
+			const double norm  = Control::tempoToNormalized(ratio);
+			const double back  = Control::normalizedToTempo(norm);
+			expectWithinAbsoluteError(back, ratio, 1e-9);
+		}
+
+		beginTest("Plan 13 (H39): KeyLock action toggles player key lock state");
+		{
+			DJAudioPlayer player(formats);
+			player.prepareToPlay(kBlock, kRate);
+			expect(! player.isKeyLockEnabled());
+
+			Control::DeckController dc(0, &player);
+			Control::Action toggle;
+			toggle.id = Control::ActionId::KeyLock;
+			toggle.deck = 0;
+			toggle.pressed = true;
+			dc.perform(toggle);
+			expect(player.isKeyLockEnabled());
+			expect(dc.getState().keyLockOn);
+
+			dc.perform(toggle);
+			expect(! player.isKeyLockEnabled());
+			expect(! dc.getState().keyLockOn);
 		}
 	}
 };

@@ -384,6 +384,10 @@ MainComponent::MainComponent()
 		deckGUI1.setOverviewClickJumpsWhilePlaying(jump);
 		deckGUI2.setOverviewClickJumpsWhilePlaying(jump);
 	};
+	settingsPanel->onTempoFaderInvertedChanged = [this](bool inverted) {
+		deckGUI1.setTempoFaderInverted(inverted);
+		deckGUI2.setTempoFaderInverted(inverted);
+	};
 	addChildComponent(*settingsPanel);
 
 	// Plan 11 (step 2): offer to restore non-empty saved queues on next message tick.
