@@ -2,6 +2,29 @@
 
 All notable changes to VirtualDecks are documented in this file.
 
+## [0.9.13] - 2027-01-01
+
+Plan 07 – MIDI (`H25`, `H27`, `H28`, `H29`, `H30`, `H31`, `M18`, `M19`, `M20`, `M21`).
+
+### Added
+- **MIDI mapping format v2 (`src/core/data/MidiMappings.{h,cpp}`, `src/core/midi/MidiMapper.h`):**
+  - Added `version="2"` to `MidiMappings.xml` with optional per-mapping attributes (`mode`, `encoder`, `invert`, `sensitivity`, `ticksPerTurn`, `pickup`, `shift`).
+  - Automatic backup of older v1 files to `MidiMappings.v1.xml` before the first save in v2 format.
+  - Preserved unknown action names in `entry.unknownAction` instead of overwriting them with `"None"`.
+  - Consolidated the two long name lists into a single `kTargetTable` powering `actionToString`, `stringToAction`, `getDisplayName`, `getAllInputChoices`, and `getAllOutputChoices`.
+- **Jog wheel encoder support (H25):** Added `MidiMapper::decodeEncoderDelta()` supporting Two's complement, Offset 64, and Sign bit encoders. Jog wheel operates in seconds (`1.8 s` per turn, adjustable `ticksPerTurn` and `sensitivity`), bends tempo briefly while playing, seeks while stopped (4x faster with Shift), and coalesces ticks between UI updates.
+- **Soft takeover & Arduino preset (H27):** Added per-mapping soft takeover (`pickup = true` by default) with `notifyExternalControlValue()`, `resetAllPickup()`, and `PickupStatus` callback. Added `MidiMappings::getArduinoPresetMappings()` and an `"Arduino"` button in `MidiMappingsPanel` matching `Arduino_DJ_Script/sketch_dj_midi.ino` (notes 60–63, CC 10–14 and 20–24).
+- **Unified Hot Cue pads (H28):** Added `Deck1_HotCue_1..6` and `Deck2_HotCue_1..6` (empty sets, filled jumps, Shift+pad clears) as the new default, keeping legacy `HotCueSet` / `HotCueJump` actions intact. Added a one-time prompt in `MidiMappingsPanel` to convert legacy `HotCueSet` mappings.
+- **New MIDI actions:** Added mappings for Browse Up/Down, Load Selected (Deck 1/2), Beat Jump ±4, Nudge ±, Loop ×½ / ×2 / Clear, Auto Loop (1/2/4/8 beats), Pad FX, Release FX, Beat FX Select/Division, Quantize toggle, Master Volume, Headphone Volume, Headphone Mix, and Shift layer.
+- **Plan 07 unit tests:** Added tests in `tests/EngineTests.cpp` for encoder decoding (`H25`), soft takeover (`H27`), CC hold threshold (`H30`), learn mode guards and CC hysteresis (`H31`), and v2 migration/validation/unknown-action preservation (`M18`/`M19`). Added `MidiMapper.cpp` and `MidiMappings.cpp` to `tests/CMakeLists.txt`.
+
+### Fixed
+- **Legacy CueMon migration (M18):** Translated `Deck1_CueMon` and `Deck2_CueMon` to `Deck1_HeadphoneCue` and `Deck2_HeadphoneCue` on load.
+- **Mapping validation (M19):** Validated channel (`0–16` input, `1–16` output), type (`0`/`1`), and note/CC number (`0–127`), skipping invalid rows and reporting the skipped count in `MidiMappingsPanel`.
+- **MIDI connection & auto-reconnect (H29, M21):** Removed all places that erased the saved MIDI device ID when missing. Added device name persistence in `AppSettings` and replaced 2 Hz polling with `juce::MidiDeviceListConnection` to auto-reconnect by ID then name, show `"Connected"` / `"Waiting for <name>"` / `"None"`, and release all held actions (CUE, Shift, etc.) on disconnect.
+- **CC hold threshold & learn mode (H30, H31):** Treated CC `0–63` as release and `64–127` as press for hold actions; allowed learning CC buttons; blocked actions while learning; ignored note-off; required ≥3 steps of movement for knob CCs; displayed what was learned (e.g. `"CC 21, ch 1"`) and warned if already mapped.
+- **LED feedback (M20):** Capped VU meter updates at 20 Hz on change only; added feedback for unified `HotCue` and `HotCueJump` targets; added ~2 Hz blinking states for pending quantize actions and end-of-track near (≤30 s remaining); switched all LEDs off on exit.
+
 ## [0.9.12] - 2027-01-01
 
 Plan 06 – Keyboard shortcuts (`H32`).

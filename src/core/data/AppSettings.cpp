@@ -138,6 +138,34 @@ void AppSettings::saveMidiDeviceId(const juce::String& deviceId)
 	root->writeTo(f, juce::XmlElement::TextFormat{});
 }
 
+juce::String AppSettings::loadMidiDeviceName()
+{
+	const juce::File f = getSettingsFile();
+	if (!f.existsAsFile())
+		return {};
+
+	auto root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		return {};
+
+	return root->getStringAttribute("midiDeviceName", {});
+}
+
+void AppSettings::saveMidiDeviceName(const juce::String& deviceName)
+{
+	const juce::File f = getSettingsFile();
+	f.getParentDirectory().createDirectory();
+
+	std::unique_ptr<juce::XmlElement> root;
+	if (f.existsAsFile())
+		root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
+
+	root->setAttribute("midiDeviceName", deviceName);
+	root->writeTo(f, juce::XmlElement::TextFormat{});
+}
+
 juce::String AppSettings::loadMidiOutputDeviceId()
 {
 	const juce::File f = getSettingsFile();
@@ -163,6 +191,34 @@ void AppSettings::saveMidiOutputDeviceId(const juce::String& deviceId)
 		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
 
 	root->setAttribute("midiOutputDeviceId", deviceId);
+	root->writeTo(f, juce::XmlElement::TextFormat{});
+}
+
+juce::String AppSettings::loadMidiOutputDeviceName()
+{
+	const juce::File f = getSettingsFile();
+	if (!f.existsAsFile())
+		return {};
+
+	auto root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		return {};
+
+	return root->getStringAttribute("midiOutputDeviceName", {});
+}
+
+void AppSettings::saveMidiOutputDeviceName(const juce::String& deviceName)
+{
+	const juce::File f = getSettingsFile();
+	f.getParentDirectory().createDirectory();
+
+	std::unique_ptr<juce::XmlElement> root;
+	if (f.existsAsFile())
+		root = juce::XmlDocument::parse(f);
+	if (root == nullptr)
+		root = std::make_unique<juce::XmlElement>("OtoDecksSettings");
+
+	root->setAttribute("midiOutputDeviceName", deviceName);
 	root->writeTo(f, juce::XmlElement::TextFormat{});
 }
 

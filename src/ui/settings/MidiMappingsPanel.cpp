@@ -14,6 +14,7 @@ MidiMappingsPanel::MidiMappingsPanel(Midi::MidiMapper& mapper_) :
     addAndMakeVisible(addRowBtn);
     addAndMakeVisible(clearRowBtn);
     addAndMakeVisible(learnBtn);
+    addAndMakeVisible(arduinoPresetBtn);
     addAndMakeVisible(mappingTable);
     addAndMakeVisible(outputMappingTable);
     addAndMakeVisible(statusLabel);
@@ -50,6 +51,8 @@ MidiMappingsPanel::MidiMappingsPanel(Midi::MidiMapper& mapper_) :
     addRowBtn.addListener(this);
     clearRowBtn.addListener(this);
     learnBtn.addListener(this);
+    arduinoPresetBtn.addListener(this);
+    arduinoPresetBtn.setTooltip("Load preset matching Arduino_DJ_Script/sketch_dj_midi.ino");
 
     toolbarDivider.setInterceptsMouseClicks(false, false);
     toolbarDivider2.setInterceptsMouseClicks(false, false);
@@ -65,12 +68,18 @@ MidiMappingsPanel::MidiMappingsPanel(Midi::MidiMapper& mapper_) :
     loadSavedOutputMappings();
     setOutputMode(false);
     refreshDeviceList();
-    startTimerHz(2);
     updateStatusLabel();
+
+    deviceListConnection = juce::MidiDeviceListConnection::make([this]() {
+        juce::MessageManager::callAsync([this]() {
+            onDeviceListChanged();
+        });
+    });
 
     juce::MessageManager::callAsync([this]() {
         restoreSavedInputDevice();
         restoreSavedOutputDevice();
+        offerLegacyHotCueConversion();
     });
 }
 
@@ -103,9 +112,10 @@ void MidiMappingsPanel::resized()
     top.removeFromLeft(4);
     toolbarDivider2.setBounds(top.removeFromLeft(2).withTrimmedTop(6).withHeight(top.getHeight() - 12));
     top.removeFromLeft(4);
-    addRowBtn.setBounds(top.removeFromLeft(80).reduced(2));
-    clearRowBtn.setBounds(top.removeFromLeft(90).reduced(2));
-    learnBtn.setBounds(top.removeFromLeft(110).reduced(2));
+    addRowBtn.setBounds(top.removeFromLeft(70).reduced(2));
+    clearRowBtn.setBounds(top.removeFromLeft(80).reduced(2));
+    learnBtn.setBounds(top.removeFromLeft(95).reduced(2));
+    arduinoPresetBtn.setBounds(top.removeFromLeft(72).reduced(2));
     statusLabel.setBounds(top.reduced(2));
 
     mappingTable.setBounds(area.reduced(0, 8));
@@ -192,6 +202,15 @@ void MidiMappingsPanel::buttonClicked(juce::Button* button)
     } else if (button == &learnBtn) {
         if (!outputModeActive)
             setLearnMode(!learnModeActive);
+    } else if (button == &arduinoPresetBtn) {
+        if (!outputModeActive) {
+            mappings = MidiMappings::getArduinoPresetMappings();
+            mapper.setMappings(mappings);
+            refreshMappingsTable();
+            saveMappings();
+            overrideStatusMessage = "Loaded Arduino preset (14 mappings)";
+            updateStatusLabel();
+        }
     }
 }
 
@@ -204,7 +223,9 @@ void MidiMappingsPanel::comboBoxChanged(juce::ComboBox* comboBoxThatHasChanged)
                 bool opened = mapper.openOutputDevice(outputDeviceIds[idx]);
                 if (opened) {
                     AppSettings::saveMidiOutputDeviceId(outputDeviceIds[idx]);
+                    AppSettings::saveMidiOutputDeviceName(deviceSelector.getItemText(idx));
                     saveOutputMappings();
+                    overrideStatusMessage.clear();
                 } else {
                     overrideStatusMessage = "Failed to open output device — please select another";
                 }
@@ -215,7 +236,9 @@ void MidiMappingsPanel::comboBoxChanged(juce::ComboBox* comboBoxThatHasChanged)
                 bool opened = mapper.openDevice(deviceIds[idx]);
                 if (opened) {
                     AppSettings::saveMidiDeviceId(deviceIds[idx]);
+                    AppSettings::saveMidiDeviceName(deviceSelector.getItemText(idx));
                     saveMappings();
+                    overrideStatusMessage.clear();
                 } else {
                     overrideStatusMessage = "Failed to open device — please select another";
                 }
@@ -296,8 +319,11 @@ void MidiMappingsPanel::loadSavedMappings()
     refreshDeviceList();
 
     juce::String fileDeviceId;
-    mappings = MidiMappings::loadMappings(fileDeviceId);
+    int skipped = 0;
+    mappings = MidiMappings::loadMappings(fileDeviceId, &skipped);
     mapper.setMappings(mappings);
+    if (skipped > 0)
+        overrideStatusMessage = "Skipped " + juce::String(skipped) + " invalid mapping row(s)";
     refreshMappingsTable();
     updateStatusLabel();
 }
@@ -307,8 +333,11 @@ void MidiMappingsPanel::loadSavedOutputMappings()
     refreshOutputDeviceList();
 
     juce::String fileDeviceId;
-    outputMappings = MidiMappings::loadOutputMappings(fileDeviceId);
+    int skipped = 0;
+    outputMappings = MidiMappings::loadOutputMappings(fileDeviceId, &skipped);
     mapper.setOutputMappings(outputMappings);
+    if (skipped > 0)
+        overrideStatusMessage = "Skipped " + juce::String(skipped) + " invalid output row(s)";
     refreshOutputMappingsTable();
     updateStatusLabel();
 }
@@ -317,16 +346,28 @@ void MidiMappingsPanel::restoreSavedInputDevice()
 {
     refreshDeviceList();
 
-    const juce::String savedDeviceId = AppSettings::loadMidiDeviceId();
-    if (!savedDeviceId.isEmpty()) {
-        bool opened = mapper.openDevice(savedDeviceId);
-        if (opened) {
-            refreshDeviceList();
-            overrideStatusMessage.clear();
-        } else {
-            overrideStatusMessage = "Saved MIDI device not found — please select another";
-            AppSettings::saveMidiDeviceId({});
-        }
+    const juce::String savedId   = AppSettings::loadMidiDeviceId();
+    const juce::String savedName = AppSettings::loadMidiDeviceName();
+    if (savedId.isEmpty() && savedName.isEmpty())
+    {
+        updateStatusLabel();
+        return;
+    }
+
+    const auto devices = juce::MidiInput::getAvailableDevices();
+    juce::String matchId;
+    for (const auto& d : devices)
+        if (savedId.isNotEmpty() && d.identifier == savedId) { matchId = d.identifier; break; }
+    if (matchId.isEmpty() && savedName.isNotEmpty())
+        for (const auto& d : devices)
+            if (d.name == savedName) { matchId = d.identifier; break; }
+
+    if (matchId.isNotEmpty() && mapper.openDevice(matchId)) {
+        refreshDeviceList();
+        overrideStatusMessage.clear();
+    } else {
+        // H29: Never erase the saved device ID when missing!
+        overrideStatusMessage = "Waiting for " + (savedName.isNotEmpty() ? savedName : savedId);
     }
     updateStatusLabel();
 }
@@ -335,59 +376,99 @@ void MidiMappingsPanel::restoreSavedOutputDevice()
 {
     refreshOutputDeviceList();
 
-    const juce::String savedDeviceId = AppSettings::loadMidiOutputDeviceId();
-    if (!savedDeviceId.isEmpty()) {
-        bool opened = mapper.openOutputDevice(savedDeviceId);
-        if (opened) {
-            refreshOutputDeviceList();
-            overrideStatusMessage.clear();
-        } else {
-            overrideStatusMessage = "Saved MIDI output device not found — please select another";
-            AppSettings::saveMidiOutputDeviceId({});
-        }
+    const juce::String savedId   = AppSettings::loadMidiOutputDeviceId();
+    const juce::String savedName = AppSettings::loadMidiOutputDeviceName();
+    if (savedId.isEmpty() && savedName.isEmpty())
+    {
+        updateStatusLabel();
+        return;
+    }
+
+    const auto devices = juce::MidiOutput::getAvailableDevices();
+    juce::String matchId;
+    for (const auto& d : devices)
+        if (savedId.isNotEmpty() && d.identifier == savedId) { matchId = d.identifier; break; }
+    if (matchId.isEmpty() && savedName.isNotEmpty())
+        for (const auto& d : devices)
+            if (d.name == savedName) { matchId = d.identifier; break; }
+
+    if (matchId.isNotEmpty() && mapper.openOutputDevice(matchId)) {
+        refreshOutputDeviceList();
+        overrideStatusMessage.clear();
     }
     updateStatusLabel();
+}
+
+void MidiMappingsPanel::offerLegacyHotCueConversion()
+{
+    if (legacyHotCuePromptShown || ! MidiMappings::hasLegacyHotCueSetMappings(mappings))
+        return;
+    legacyHotCuePromptShown = true;
+
+    juce::AlertWindow::showOkCancelBox(
+        juce::MessageBoxIconType::QuestionIcon,
+        "Convert Hot Cue Mappings",
+        "Your MIDI mapping uses legacy HotCue Set actions. Convert them to unified HotCue pads (empty sets, filled jumps, Shift+pad clears)?",
+        "Convert",
+        "Keep Existing",
+        this,
+        juce::ModalCallbackFunction::create([this](int result) {
+            if (result == 1)
+            {
+                const int n = MidiMappings::convertLegacyHotCueSetToUnified(mappings);
+                if (n > 0)
+                {
+                    refreshMappingsTable();
+                    saveMappings();
+                    overrideStatusMessage = "Converted " + juce::String(n) + " HotCue mapping(s)";
+                    updateStatusLabel();
+                }
+            }
+        }));
 }
 
 void MidiMappingsPanel::updateStatusLabel()
 {
 	if (learnModeActive) {
-		statusLabel.setText("Listening...", juce::dontSendNotification);
+		statusLabel.setText("Listening... (move knob or press button)", juce::dontSendNotification);
 		return;
 	}
 	if (overrideStatusMessage.isNotEmpty()) {
 		statusLabel.setText(overrideStatusMessage, juce::dontSendNotification);
 		return;
 	}
-	statusLabel.setText(mapper.getActiveDeviceIdentifier().isEmpty() ? "Not connected" : "Connected", juce::dontSendNotification);
+	if (outputModeActive) {
+		const auto savedName = AppSettings::loadMidiOutputDeviceName();
+		const auto active = mapper.getActiveOutputDeviceIdentifier();
+		if (active.isNotEmpty())
+			statusLabel.setText("Connected", juce::dontSendNotification);
+		else if (savedName.isNotEmpty())
+			statusLabel.setText("Waiting for " + savedName, juce::dontSendNotification);
+		else
+			statusLabel.setText("None", juce::dontSendNotification);
+		return;
+	}
+	const auto savedName = AppSettings::loadMidiDeviceName();
+	const auto active = mapper.getActiveDeviceIdentifier();
+	if (active.isNotEmpty())
+		statusLabel.setText("Connected", juce::dontSendNotification);
+	else if (savedName.isNotEmpty())
+		statusLabel.setText("Waiting for " + savedName, juce::dontSendNotification);
+	else
+		statusLabel.setText("None", juce::dontSendNotification);
 }
 
-void MidiMappingsPanel::timerCallback()
+void MidiMappingsPanel::onDeviceListChanged()
 {
 	if (learnModeActive)
 		return;
 
-	const auto available = juce::MidiInput::getAvailableDevices();
-	const auto activeId = mapper.getActiveDeviceIdentifier();
-
-	if (!activeId.isEmpty()) {
-		bool found = false;
-		for (const auto& d : available)
-			if (d.identifier == activeId) { found = true; break; }
-
-		if (!found) {
-			overrideStatusMessage = "Device disconnected — please reconnect or select another";
-			mapper.closeDevice();
-			updateStatusLabel();
-			refreshDeviceList();
-		} else if (!overrideStatusMessage.isEmpty()) {
-			overrideStatusMessage.clear();
-			updateStatusLabel();
-		}
-	} else if (!overrideStatusMessage.isEmpty()) {
-		overrideStatusMessage.clear();
-		updateStatusLabel();
-	}
+	restoreSavedInputDevice();
+	restoreSavedOutputDevice();
+	if (outputModeActive)
+		refreshOutputDeviceList();
+	else
+		refreshDeviceList();
 }
 
 void MidiMappingsPanel::setLearnMode(bool enable)
@@ -395,8 +476,8 @@ void MidiMappingsPanel::setLearnMode(bool enable)
     learnModeActive = enable;
     learnTargetRow = mappingTable.getSelectedRow();
     if (enable) {
-        mapper.setLearnCallback([this](int channel, int messageType, int number) {
-            handleLearnMessage(channel, messageType, number);
+        mapper.setLearnCallback([this](int channel, int messageType, int number, int value) {
+            handleLearnMessage(channel, messageType, number, value);
         });
     } else {
         mapper.clearLearnCallback();
@@ -404,30 +485,36 @@ void MidiMappingsPanel::setLearnMode(bool enable)
     updateStatusLabel();
 }
 
-void MidiMappingsPanel::handleLearnMessage(int channel, int messageType, int number)
+void MidiMappingsPanel::handleLearnMessage(int channel, int messageType, int number, int value)
 {
+    juce::ignoreUnused(value);
     if (learnTargetRow < 0 || learnTargetRow >= (int)mappings.size())
+    {
+        setLearnMode(false);
         return;
+    }
 
-    const auto target = mappings[learnTargetRow].target;
-    if (target != Midi::MidiActionTarget::None) {
-        if (Midi::isButtonAction(target) && messageType != 0) {
-            overrideStatusMessage = "Use a pad/button for this action";
-            setLearnMode(false);
-            updateStatusLabel();
-            return;
-        }
-        if (Midi::isContinuousAction(target) && messageType != 1) {
-            overrideStatusMessage = "Use a knob/fader for this action";
-            setLearnMode(false);
-            updateStatusLabel();
-            return;
+    // H31: Allow learning CC buttons as well as notes. Check for duplicate usage.
+    bool duplicate = false;
+    for (int i = 0; i < (int)mappings.size(); ++i)
+    {
+        if (i == learnTargetRow) continue;
+        if (mappings[i].messageType == messageType
+            && mappings[i].number == number
+            && (mappings[i].channel == 0 || mappings[i].channel == channel))
+        {
+            duplicate = true;
+            break;
         }
     }
 
     mappings[learnTargetRow].channel = channel;
     mappings[learnTargetRow].messageType = messageType;
     mappings[learnTargetRow].number = number;
+
+    const juce::String desc = (messageType == 0 ? "Note " : "CC ")
+        + juce::String(number) + ", ch " + juce::String(channel);
+    overrideStatusMessage = duplicate ? (desc + " (already mapped!)") : ("Learned: " + desc);
 
     setLearnMode(false);
     refreshMappingsTable();
@@ -561,46 +648,10 @@ juce::Component* MidiMappingsPanel::MappingTableModel::refreshComponentForCell(i
 
 juce::String MidiMappingsPanel::getDeckLabel(Midi::MidiActionTarget target)
 {
-    switch (target) {
-        case Midi::MidiActionTarget::Deck1_Play:
-        case Midi::MidiActionTarget::Deck1_HeadphoneCue:
-        case Midi::MidiActionTarget::Deck1_Cue:
-        case Midi::MidiActionTarget::Deck1_Filter:
-        case Midi::MidiActionTarget::Deck1_Volume:
-        case Midi::MidiActionTarget::Deck1_SpeedRel:
-        case Midi::MidiActionTarget::Deck1_EqLow:
-        case Midi::MidiActionTarget::Deck1_EqMid:
-        case Midi::MidiActionTarget::Deck1_EqHigh:
-        case Midi::MidiActionTarget::Deck1_JogWheel:
-        case Midi::MidiActionTarget::Deck1_BeatFxOn:
-        case Midi::MidiActionTarget::Deck1_BeatFxWet:
-        case Midi::MidiActionTarget::Deck1_LoopIn:
-        case Midi::MidiActionTarget::Deck1_LoopOut:
-        case Midi::MidiActionTarget::Deck1_Reloop:
-        case Midi::MidiActionTarget::Deck1_Sync:
-        case Midi::MidiActionTarget::Deck1_Master:
-            return "Deck 1";
-        case Midi::MidiActionTarget::Deck2_Play:
-        case Midi::MidiActionTarget::Deck2_HeadphoneCue:
-        case Midi::MidiActionTarget::Deck2_Cue:
-        case Midi::MidiActionTarget::Deck2_Filter:
-        case Midi::MidiActionTarget::Deck2_Volume:
-        case Midi::MidiActionTarget::Deck2_SpeedRel:
-        case Midi::MidiActionTarget::Deck2_EqLow:
-        case Midi::MidiActionTarget::Deck2_EqMid:
-        case Midi::MidiActionTarget::Deck2_EqHigh:
-        case Midi::MidiActionTarget::Deck2_JogWheel:
-        case Midi::MidiActionTarget::Deck2_BeatFxOn:
-        case Midi::MidiActionTarget::Deck2_BeatFxWet:
-        case Midi::MidiActionTarget::Deck2_LoopIn:
-        case Midi::MidiActionTarget::Deck2_LoopOut:
-        case Midi::MidiActionTarget::Deck2_Reloop:
-        case Midi::MidiActionTarget::Deck2_Sync:
-        case Midi::MidiActionTarget::Deck2_Master:
-            return "Deck 2";
-        default:
-            return "Global";
-    }
+    const auto name = MidiMappings::actionToString(target);
+    if (name.startsWith("Deck1_")) return "Deck 1";
+    if (name.startsWith("Deck2_")) return "Deck 2";
+    return "Global";
 }
 
 juce::String MidiMappingsPanel::getActionLabel(Midi::MidiActionTarget target)
@@ -615,73 +666,22 @@ juce::String MidiMappingsPanel::getTypeLabel(int messageType)
 
 juce::String MidiMappingsPanel::getStatusLabel(const Midi::MidiMappingEntry& entry)
 {
-    return entry.target == Midi::MidiActionTarget::None ? "Unmapped" : "Mapped";
+    if (entry.target == Midi::MidiActionTarget::None)
+    {
+        if (entry.unknownAction.isNotEmpty())
+            return "Unknown: " + entry.unknownAction;
+        return "Unmapped";
+    }
+    juce::String s = "Mapped";
+    if (entry.shift) s += " [Shift]";
+    if (Midi::isContinuousAction(entry.target) && ! Midi::isJogAction(entry.target) && ! entry.pickup)
+        s += " [NoPickup]";
+    return s;
 }
 
 std::vector<std::pair<Midi::MidiActionTarget, juce::String>> MidiMappingsPanel::getActionChoices()
 {
-    return {
-        { Midi::MidiActionTarget::None, "None" },
-        { Midi::MidiActionTarget::Deck1_Play, "Deck1 Play/Pause (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Play, "Deck2 Play/Pause (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HeadphoneCue, "Deck1 Headphone Cue (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Cue, "Deck1 Cue - Hold Preview (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HeadphoneCue, "Deck2 Headphone Cue (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Cue, "Deck2 Cue - Hold Preview (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Volume, "Deck1 Volume (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_Volume, "Deck2 Volume (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_Filter, "Deck1 Filter (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_Filter, "Deck2 Filter (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_EqLow, "Deck1 EQ Low (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_EqMid, "Deck1 EQ Mid (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_EqHigh, "Deck1 EQ High (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_EqLow, "Deck2 EQ Low (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_EqMid, "Deck2 EQ Mid (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_EqHigh, "Deck2 EQ High (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_JogWheel, "Deck1 Jog Wheel (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_JogWheel, "Deck2 Jog Wheel (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_BeatFxOn, "Deck1 Beat FX On/Off (BTN)" },
-        { Midi::MidiActionTarget::Deck2_BeatFxOn, "Deck2 Beat FX On/Off (BTN)" },
-        { Midi::MidiActionTarget::Deck1_BeatFxWet, "Deck1 Beat FX Wet (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_BeatFxWet, "Deck2 Beat FX Wet (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_LoopIn, "Deck1 Loop In (BTN)" },
-        { Midi::MidiActionTarget::Deck2_LoopIn, "Deck2 Loop In (BTN)" },
-        { Midi::MidiActionTarget::Deck1_LoopOut, "Deck1 Loop Out (BTN)" },
-        { Midi::MidiActionTarget::Deck2_LoopOut, "Deck2 Loop Out (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Reloop, "Deck1 Reloop (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Reloop, "Deck2 Reloop (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Sync, "Deck1 Sync (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Sync, "Deck2 Sync (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Master, "Deck1 Master (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Master, "Deck2 Master (BTN)" },
-        { Midi::MidiActionTarget::Deck1_SpeedRel, "Deck1 Speed (KNOB)" },
-        { Midi::MidiActionTarget::Deck2_SpeedRel, "Deck2 Speed (KNOB)" },
-        { Midi::MidiActionTarget::Crossfader, "Crossfader (KNOB)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_1, "Deck1 HotCue Set 1 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_2, "Deck1 HotCue Set 2 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_3, "Deck1 HotCue Set 3 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_4, "Deck1 HotCue Set 4 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_5, "Deck1 HotCue Set 5 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_6, "Deck1 HotCue Set 6 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueJump_1, "Deck1 HotCue Jump 1 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueJump_2, "Deck1 HotCue Jump 2 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueJump_3, "Deck1 HotCue Jump 3 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueJump_4, "Deck1 HotCue Jump 4 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueJump_5, "Deck1 HotCue Jump 5 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueJump_6, "Deck1 HotCue Jump 6 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_1, "Deck2 HotCue Set 1 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_2, "Deck2 HotCue Set 2 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_3, "Deck2 HotCue Set 3 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_4, "Deck2 HotCue Set 4 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_5, "Deck2 HotCue Set 5 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_6, "Deck2 HotCue Set 6 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueJump_1, "Deck2 HotCue Jump 1 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueJump_2, "Deck2 HotCue Jump 2 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueJump_3, "Deck2 HotCue Jump 3 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueJump_4, "Deck2 HotCue Jump 4 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueJump_5, "Deck2 HotCue Jump 5 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueJump_6, "Deck2 HotCue Jump 6 (BTN)" },
-    };
+    return MidiMappings::getAllInputChoices();
 }
 
 juce::String MidiMappingsPanel::getSelectedMidiDeviceId() const
@@ -832,35 +832,7 @@ juce::Component* MidiMappingsPanel::OutputMappingTableModel::refreshComponentFor
 
 std::vector<std::pair<Midi::MidiActionTarget, juce::String>> MidiMappingsPanel::getOutputActionChoices()
 {
-    return {
-        { Midi::MidiActionTarget::None, "None" },
-        { Midi::MidiActionTarget::Deck1_Play, "Deck1 Play/Pause (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Play, "Deck2 Play/Pause (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HeadphoneCue, "Deck1 Headphone Cue (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HeadphoneCue, "Deck2 Headphone Cue (BTN)" },
-        { Midi::MidiActionTarget::Deck1_BeatFxOn, "Deck1 Beat FX On/Off (BTN)" },
-        { Midi::MidiActionTarget::Deck2_BeatFxOn, "Deck2 Beat FX On/Off (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Reloop, "Deck1 Reloop (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Reloop, "Deck2 Reloop (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Sync, "Deck1 Sync (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Sync, "Deck2 Sync (BTN)" },
-        { Midi::MidiActionTarget::Deck1_Master, "Deck1 Master (BTN)" },
-        { Midi::MidiActionTarget::Deck2_Master, "Deck2 Master (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_1, "Deck1 HotCue Set 1 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_2, "Deck1 HotCue Set 2 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_3, "Deck1 HotCue Set 3 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_4, "Deck1 HotCue Set 4 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_5, "Deck1 HotCue Set 5 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_HotCueSet_6, "Deck1 HotCue Set 6 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_1, "Deck2 HotCue Set 1 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_2, "Deck2 HotCue Set 2 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_3, "Deck2 HotCue Set 3 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_4, "Deck2 HotCue Set 4 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_5, "Deck2 HotCue Set 5 (BTN)" },
-        { Midi::MidiActionTarget::Deck2_HotCueSet_6, "Deck2 HotCue Set 6 (BTN)" },
-        { Midi::MidiActionTarget::Deck1_VuMeter, "Deck1 VU Meter (CC)" },
-        { Midi::MidiActionTarget::Deck2_VuMeter, "Deck2 VU Meter (CC)" },
-    };
+    return MidiMappings::getAllOutputChoices();
 }
 
 void MidiMappingsPanel::setOutputMode(bool enable)

@@ -150,7 +150,7 @@ void DeckController::perform(const Action& action)
             handleNudge(action.value, action.pressed);
             break;
         case ActionId::Jog:
-            handleJog(action.value);
+            handleJog(action.value, action.index != 0);
             break;
         case ActionId::Tempo:
             handleTempo(action.value, action.relative);
@@ -425,11 +425,27 @@ void DeckController::handleBeatJump(int beats)
     queueOrExecute(a);
 }
 
-void DeckController::handleJog(double delta)
+void DeckController::handleJog(double deltaSeconds, bool shiftFast)
 {
     if (player == nullptr || ! player->isLoaded()) return;
-    const double cur = player->getPositionRelative();
-    player->setPositionRelative(juce::jlimit(0.0, 1.0, cur + delta));
+
+    if (player->isPlaying())
+    {
+        // Bend tempo briefly while playing (H25).
+        const double bend = juce::jlimit(-0.12, 0.12, deltaSeconds * 0.6);
+        player->setSpeed(juce::jmax(0.5, tempoRatio * (1.0 + bend)));
+        jogBendActive    = true;
+        jogBendTimerSecs = juce::Time::getMillisecondCounterHiRes() / 1000.0 + 0.12;
+        return;
+    }
+
+    // Stopped: seek in seconds (Shift moves 4x faster).
+    const double len = player->getLengthInSeconds();
+    if (len <= 0.0) return;
+    const double scale = shiftFast ? 4.0 : 1.0;
+    const double curSecs = player->getPositionRelative() * len;
+    const double nextSecs = juce::jlimit(0.0, len, curSecs + deltaSeconds * scale);
+    player->setPositionRelative(nextSecs / len);
 }
 
 void DeckController::handleTempo(double value, bool isRelative)
@@ -510,9 +526,17 @@ void DeckController::onLoadingStateChanged(DJAudioPlayer::LoadingState newState)
 
 void DeckController::tick()
 {
+    const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+
+    if (jogBendActive && now >= jogBendTimerSecs)
+    {
+        jogBendActive = false;
+        if (player != nullptr)
+            player->setSpeed(tempoRatio);
+    }
+
     if (pendingAction.valid)
     {
-        const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
         if (now >= pendingAction.fireAtRealTime)
         {
             auto act = pendingAction.action;

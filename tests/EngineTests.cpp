@@ -4,6 +4,8 @@
 #include "core/control/ActionDispatcher.h"
 #include "core/control/KeyboardController.h"
 #include "core/control/DeckController.h"
+#include "core/midi/MidiMapper.h"
+#include "core/data/MidiMappings.h"
 
 using namespace TestHelpers;
 
@@ -543,6 +545,178 @@ public:
 			expect(loaded.getDisplayKey(Control::ShortcutId::Deck1_PlayPause) == "J");
 			expect(loaded.getDisplayKey(Control::ShortcutId::Deck2_PlayPause) == "A");
 			expect(loaded.getDisplayKey(Control::ShortcutId::Deck1_Cue) == "S");
+		}
+
+		// ── Plan 07: MIDI tests ───────────────────────────────────────────────
+
+		beginTest("H25: encoder decoding for two's complement, offset 64, and sign bit");
+		{
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::TwosComplement, 1), 1);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::TwosComplement, 3), 3);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::TwosComplement, 127), -1);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::TwosComplement, 125), -3);
+
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::Offset64, 65), 1);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::Offset64, 66), 2);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::Offset64, 63), -1);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::Offset64, 62), -2);
+
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::SignBit, 1), 1);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::SignBit, 2), 2);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::SignBit, 65), -1);
+			expectEquals(Midi::MidiMapper::decodeEncoderDelta(Midi::EncoderType::SignBit, 66), -2);
+		}
+
+		beginTest("H27: soft takeover waits until knob reaches or crosses target value");
+		{
+			Midi::MidiMapper mapper;
+			Midi::MidiMappingEntry entry;
+			entry.channel = 1;
+			entry.messageType = 1;
+			entry.number = 11;
+			entry.target = Midi::MidiActionTarget::Deck1_Volume;
+			entry.pickup = true;
+			mapper.setMappings({ entry });
+
+			int lastVal = -1;
+			int callCount = 0;
+			mapper.setActionCallback([&](Midi::MidiActionTarget, int v, bool) {
+				lastVal = v;
+				++callCount;
+			});
+
+			// Initial touch sets baseline and passes through.
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 11, 20));
+			expectEquals(callCount, 1);
+			expectEquals(lastVal, 20);
+
+			// External change re-arms soft takeover at 0.8 (~102).
+			mapper.notifyExternalControlValue(Midi::MidiActionTarget::Deck1_Volume, 102.0 / 127.0);
+
+			// Moving below target (50, 80) is ignored.
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 11, 50));
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 11, 80));
+			expectEquals(callCount, 1);
+
+			// Crossing target (110) picks up control.
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 11, 110));
+			expectEquals(callCount, 2);
+			expectEquals(lastVal, 110);
+		}
+
+		beginTest("H30: CC hold actions use 0-63 release and 64-127 press");
+		{
+			Midi::MidiMapper mapper;
+			Midi::MidiMappingEntry entry;
+			entry.channel = 1;
+			entry.messageType = 1;
+			entry.number = 64;
+			entry.target = Midi::MidiActionTarget::Deck1_Cue;
+			mapper.setMappings({ entry });
+
+			int presses = 0;
+			int releases = 0;
+			mapper.setActionCallback([&](Midi::MidiActionTarget t, int, bool isPress) {
+				if (t == Midi::MidiActionTarget::Deck1_Cue)
+				{
+					if (isPress) ++presses;
+					else ++releases;
+				}
+			});
+
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 64, 127));
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 64, 100)); // still held
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 64, 30));  // release
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 64, 0));   // already released
+			expectEquals(presses, 1);
+			expectEquals(releases, 1);
+		}
+
+		beginTest("H31: learn mode blocks actions, ignores note-off, requires >=3 CC steps");
+		{
+			Midi::MidiMapper mapper;
+			Midi::MidiMappingEntry entry;
+			entry.channel = 1;
+			entry.messageType = 0;
+			entry.number = 60;
+			entry.target = Midi::MidiActionTarget::Deck1_Play;
+			mapper.setMappings({ entry });
+
+			int actionsFired = 0;
+			mapper.setActionCallback([&](Midi::MidiActionTarget, int, bool) { ++actionsFired; });
+
+			int learnedType = -1;
+			int learnedNum = -1;
+			mapper.setLearnCallback([&](int, int type, int num, int) {
+				learnedType = type;
+				learnedNum = num;
+			});
+
+			// Note-off must be ignored and actions must not fire while learning.
+			mapper.handleMessageOnUiThread(juce::MidiMessage::noteOff(1, 60, (juce::uint8) 0));
+			expectEquals(learnedType, -1);
+			expectEquals(actionsFired, 0);
+
+			// Small CC jitter (< 3 steps) does not complete learn.
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 21, 50));
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 21, 52));
+			expectEquals(learnedType, -1);
+
+			// >= 3 steps completes learn without firing action.
+			mapper.handleMessageOnUiThread(juce::MidiMessage::controllerEvent(1, 21, 55));
+			expectEquals(learnedType, 1);
+			expectEquals(learnedNum, 21);
+			expectEquals(actionsFired, 0);
+		}
+
+		beginTest("M18/M19: mapping file v2 migrates CueMon, skips invalid rows, keeps unknown actions");
+		{
+			auto tempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+				.getChildFile("vd_test_midi_mappings.xml");
+			tempFile.deleteFile();
+
+			const juce::String xmlText =
+				"<MidiMappings device=\"dev1\">"
+				"  <InputMappings>"
+				"    <Entry channel=\"1\" type=\"0\" number=\"60\" action=\"Deck1_CueMon\"/>"
+				"    <Entry channel=\"20\" type=\"0\" number=\"60\" action=\"Deck1_Play\"/>"
+				"    <Entry channel=\"1\" type=\"1\" number=\"200\" action=\"Deck1_Volume\"/>"
+				"    <Entry channel=\"1\" type=\"0\" number=\"65\" action=\"FutureCustomAction\"/>"
+				"  </InputMappings>"
+				"  <OutputMappings/>"
+				"</MidiMappings>";
+			tempFile.replaceWithText(xmlText);
+
+			juce::String devId;
+			int skipped = 0;
+			auto loaded = MidiMappings::loadMappingsFromFile(tempFile, devId, &skipped);
+			expectEquals(devId, juce::String("dev1"));
+			expectEquals(skipped, 2);
+			expectEquals((int) loaded.size(), 2);
+			expect(loaded[0].target == Midi::MidiActionTarget::Deck1_HeadphoneCue);
+			expectEquals(loaded[1].unknownAction, juce::String("FutureCustomAction"));
+
+			// Save in v2 format and verify backup + unknown action preservation.
+			expect(MidiMappings::saveMappings(loaded, devId, tempFile));
+			auto backupFile = tempFile.getSiblingFile("MidiMappings.v1.xml");
+			expect(backupFile.existsAsFile());
+
+			auto reloaded = MidiMappings::loadMappingsFromFile(tempFile, devId, &skipped);
+			expectEquals((int) reloaded.size(), 2);
+			expectEquals(reloaded[1].unknownAction, juce::String("FutureCustomAction"));
+
+			// Verify Arduino preset & legacy HotCue conversion helpers.
+			auto arduino = MidiMappings::getArduinoPresetMappings();
+			expectEquals((int) arduino.size(), 14);
+			std::vector<Midi::MidiMappingEntry> legacy = {
+				{ 0, 0, 36, Midi::MidiActionTarget::Deck1_HotCueSet_1 }
+			};
+			expect(MidiMappings::hasLegacyHotCueSetMappings(legacy));
+			expectEquals(MidiMappings::convertLegacyHotCueSetToUnified(legacy), 1);
+			expect(legacy[0].target == Midi::MidiActionTarget::Deck1_HotCue_1);
+
+			tempFile.deleteFile();
+			backupFile.deleteFile();
 		}
 	}
 };

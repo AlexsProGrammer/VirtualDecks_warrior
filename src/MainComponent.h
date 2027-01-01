@@ -22,10 +22,12 @@ struct MidiFeedbackState
     bool cueActive[2] = { false, false };
     bool beatFxOn[2] = { false, false };
     bool loopActive[2] = { false, false };
+    bool quantizePending[2] = { false, false };
+    bool endNear[2] = { false, false };
     bool sync[2] = { false, false };
     bool master[2] = { false, false };
     bool hotCues[2][6] = { { false, false, false, false, false, false }, { false, false, false, false, false, false } };
-    float vuValue[2] = { -999.0f, -999.0f };
+    int  vuValue[2] = { -1, -1 };
 };
 
 //==============================================================================
@@ -281,6 +283,18 @@ private:
 
     /// Last MIDI output device identifier seen on the timer callback.
     juce::String lastMidiOutputDeviceIdentifier;
+
+    /// Last time (ms) VU meter MIDI feedback was sent (capped at 20 Hz).
+    double lastVuFeedbackTimeMs = 0.0;
+
+    /// Automatic MIDI device list connection listener for hot-plug reconnect (H29/M21).
+    juce::MidiDeviceListConnection midiDeviceListConnection;
+
+    /// Re-attempt opening saved MIDI input/output devices (ID first, then name).
+    void tryReconnectSavedMidiDevices();
+
+    /// Force a full LED feedback resend on next timer tick.
+    bool forceMidiFeedbackResend = false;
 
     /// Application-wide tooltip window - must be owned by the top-level component.
     juce::TooltipWindow tooltipWindow{ this, 600 };

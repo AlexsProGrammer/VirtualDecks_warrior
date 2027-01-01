@@ -8,8 +8,7 @@
 
 class MidiMappingsPanel : public juce::Component,
                          private juce::Button::Listener,
-                         private juce::ComboBox::Listener,
-                         private juce::Timer
+                         private juce::ComboBox::Listener
 {
 public:
     explicit MidiMappingsPanel(Midi::MidiMapper& mapper);
@@ -138,7 +137,7 @@ private:
     void refreshOutputDeviceList();
     void refreshMappingsTable();
     void refreshOutputMappingsTable();
-    void timerCallback() override;
+    void onDeviceListChanged();
     void saveMappings();
     void saveOutputMappings();
     void loadSavedMappings();
@@ -148,7 +147,8 @@ private:
     void setOutputMode(bool enable);
     void updateStatusLabel();
     void setLearnMode(bool enable);
-    void handleLearnMessage(int channel, int messageType, int number);
+    void handleLearnMessage(int channel, int messageType, int number, int value);
+    void offerLegacyHotCueConversion();
     juce::String getSelectedMidiDeviceId() const;
     juce::String getSelectedMidiOutputDeviceId() const;
     juce::String getMappingDeviceId() const;
@@ -180,10 +180,13 @@ private:
     juce::TextButton addRowBtn{ "Add" };
     juce::TextButton clearRowBtn{ "Remove" };
     juce::TextButton learnBtn{ "MIDI Learn" };
+    juce::TextButton arduinoPresetBtn{ "Arduino" };
     juce::TableListBox mappingTable;
     juce::TableListBox outputMappingTable;
-    juce::Label statusLabel{ "status", "Not connected" };
+    juce::Label statusLabel{ "status", "None" };
     juce::String overrideStatusMessage;
+    juce::MidiDeviceListConnection deviceListConnection;
+    bool legacyHotCuePromptShown = false;
     bool outputModeActive = false;
     bool learnModeActive = false;
     int learnTargetRow = -1;

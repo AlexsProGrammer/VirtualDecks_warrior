@@ -75,6 +75,16 @@ namespace AppSettings
 	void saveMidiDeviceId(const juce::String& deviceId);
 
 	/**
+	 * Load the previously selected MIDI input device name (fallback for reconnect).
+	 */
+	juce::String loadMidiDeviceName();
+
+	/**
+	 * Save the selected MIDI input device name.
+	 */
+	void saveMidiDeviceName(const juce::String& deviceName);
+
+	/**
 	 * Load the previously selected MIDI output device identifier.
 	 */
 	juce::String loadMidiOutputDeviceId();
@@ -83,6 +93,16 @@ namespace AppSettings
 	 * Save the selected MIDI output device identifier.
 	 */
 	void saveMidiOutputDeviceId(const juce::String& deviceId);
+
+	/**
+	 * Load the previously selected MIDI output device name (fallback for reconnect).
+	 */
+	juce::String loadMidiOutputDeviceName();
+
+	/**
+	 * Save the selected MIDI output device name.
+	 */
+	void saveMidiOutputDeviceName(const juce::String& deviceName);
 
 	/**
 	 * Save the headphone output gain to persisted settings.

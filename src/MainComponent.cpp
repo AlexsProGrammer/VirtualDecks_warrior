@@ -178,18 +178,29 @@ MainComponent::MainComponent()
 	midiMapper.setActionCallback([this](Midi::MidiActionTarget target, int value, bool isPress) {
 		onMidiAction(target, value, isPress);
 	});
-	juce::String savedDevice = AppSettings::loadMidiDeviceId();
+	midiMapper.setJogCallback([this](int deck, double deltaSeconds, bool shiftFast) {
+		Control::Action a;
+		a.id       = Control::ActionId::Jog;
+		a.deck     = deck;
+		a.index    = shiftFast ? 1 : 0;
+		a.value    = deltaSeconds;
+		a.pressed  = true;
+		a.relative = true;
+		actionDispatcher.perform(a);
+	});
 	juce::String fileDeviceId;
 	midiMapper.setMappings(MidiMappings::loadMappings(fileDeviceId));
-	if (savedDevice.isNotEmpty()) {
-		bool opened = midiMapper.openDevice(savedDevice);
-		DBG("MidiMapper opened saved device: " << (opened ? juce::String("yes (") + savedDevice + ")"
-			    : "NO — device not found"));
-		if (!opened)
-			AppSettings::saveMidiDeviceId({});
-	}
+	juce::String fileOutDeviceId;
+	midiMapper.setOutputMappings(MidiMappings::loadOutputMappings(fileOutDeviceId));
+	tryReconnectSavedMidiDevices();
+
+	midiDeviceListConnection = juce::MidiDeviceListConnection::make([this]() {
+		juce::MessageManager::callAsync([this]() {
+			tryReconnectSavedMidiDevices();
+		});
+	});
 	if (midiMapper.getActiveDeviceIdentifier().isEmpty()) {
-		DBG("MidiMapper: no active MIDI input device");
+		DBG("MidiMapper: no active MIDI input device (will auto-reconnect when available)");
 	}
 
 	// Settings panel (hidden off-screen until the gear button is pressed).
@@ -460,7 +471,9 @@ MainComponent::~MainComponent()
 	keyboardController.releaseAllHeld();
 	stopTimer();
 	cueDeviceManager.removeAudioCallback(&cueCallback);
+	midiMapper.sendAllFeedbackOff();
 	midiMapper.closeDevice();
+	midiMapper.closeOutputDevice();
 	shutdownAudio();
 }
 
@@ -850,12 +863,73 @@ void MainComponent::updateHeadphoneDeviceStatus()
 		settingsPanel->setHeadphoneWarning(warning);
 }
 
+void MainComponent::tryReconnectSavedMidiDevices()
+{
+	// Input device: check if active disappeared first, release held actions.
+	const auto inDevices = juce::MidiInput::getAvailableDevices();
+	const auto activeInId = midiMapper.getActiveDeviceIdentifier();
+	if (activeInId.isNotEmpty())
+	{
+		bool stillPresent = false;
+		for (const auto& d : inDevices)
+			if (d.identifier == activeInId) { stillPresent = true; break; }
+		if (! stillPresent)
+		{
+			midiMapper.closeDevice(); // releases held actions (CUE, Shift, etc.)
+		}
+	}
+
+	if (midiMapper.getActiveDeviceIdentifier().isEmpty())
+	{
+		const auto savedId   = AppSettings::loadMidiDeviceId();
+		const auto savedName = AppSettings::loadMidiDeviceName();
+		juce::String matchId;
+		for (const auto& d : inDevices)
+			if (savedId.isNotEmpty() && d.identifier == savedId) { matchId = d.identifier; break; }
+		if (matchId.isEmpty() && savedName.isNotEmpty())
+		{
+			for (const auto& d : inDevices)
+				if (d.name == savedName) { matchId = d.identifier; break; }
+		}
+		if (matchId.isNotEmpty())
+			midiMapper.openDevice(matchId);
+	}
+
+	// Output device: reconnect by ID first, then name.
+	const auto outDevices = juce::MidiOutput::getAvailableDevices();
+	const auto activeOutId = midiMapper.getActiveOutputDeviceIdentifier();
+	if (activeOutId.isNotEmpty())
+	{
+		bool stillPresent = false;
+		for (const auto& d : outDevices)
+			if (d.identifier == activeOutId) { stillPresent = true; break; }
+		if (! stillPresent)
+			midiMapper.closeOutputDevice();
+	}
+
+	if (midiMapper.getActiveOutputDeviceIdentifier().isEmpty())
+	{
+		const auto savedId   = AppSettings::loadMidiOutputDeviceId();
+		const auto savedName = AppSettings::loadMidiOutputDeviceName();
+		juce::String matchId;
+		for (const auto& d : outDevices)
+			if (savedId.isNotEmpty() && d.identifier == savedId) { matchId = d.identifier; break; }
+		if (matchId.isEmpty() && savedName.isNotEmpty())
+		{
+			for (const auto& d : outDevices)
+				if (d.name == savedName) { matchId = d.identifier; break; }
+		}
+		if (matchId.isNotEmpty() && midiMapper.openOutputDevice(matchId))
+			forceMidiFeedbackResend = true;
+	}
+}
+
 void MainComponent::onMidiAction(Midi::MidiActionTarget target, int value, bool isPress)
 {
 	// Already dispatched onto the UI message thread by MidiMapper.
 	// Table-driven conversion into the shared ActionDispatcher (no per-deck switch).
 	Control::Action action;
-	if (Control::ActionDispatcher::midiTargetToAction(target, value, isPress, action))
+	if (Control::ActionDispatcher::midiTargetToAction(target, value, isPress, action, midiMapper.isShiftHeld()))
 		actionDispatcher.perform(action);
 }
 
@@ -865,8 +939,15 @@ void MainComponent::timerCallback()
 	if (! juce::Process::isForegroundProcess() && keyboardController.hasHeldActions())
 		keyboardController.releaseAllHeld();
 
+	// Flush any coalesced jog wheel ticks.
+	midiMapper.flushPendingJog();
+
+	const double nowMs = juce::Time::getMillisecondCounterHiRes();
+	const bool blinkOn = ((static_cast<int64_t>(nowMs) / 250) % 2) == 0; // ~2 Hz blink
+
 	const auto activeOutputId = midiMapper.getActiveOutputDeviceIdentifier();
-	bool forceSendAll = false;
+	bool forceSendAll = forceMidiFeedbackResend;
+	forceMidiFeedbackResend = false;
 	if (activeOutputId.isEmpty()) {
 		lastMidiOutputDeviceIdentifier.clear();
 	} else if (activeOutputId != lastMidiOutputDeviceIdentifier) {
@@ -874,30 +955,44 @@ void MainComponent::timerCallback()
 		lastMidiOutputDeviceIdentifier = activeOutputId;
 	}
 
+	const bool canSendVu = (nowMs - lastVuFeedbackTimeMs) >= 50.0; // max 20 Hz
+	bool sentAnyVu = false;
+
 	MidiFeedbackState currentState;
 
 	for (int deck = 0; deck < 2; ++deck) {
 		auto& player = audioEngine.getPlayer(deck);
 		auto& gui = (deck == 0 ? deckGUI1 : deckGUI2);
 
-		currentState.playing[deck] = player.isPlaying();
-		currentState.cueActive[deck] = audioEngine.isDeckInHeadphones(deck);
-		currentState.beatFxOn[deck] = gui.isBeatFxOn();
-		currentState.loopActive[deck] = player.isLooping();
-		currentState.sync[deck] = beatSyncManager.isSynced(deck);
-		currentState.master[deck] = beatSyncManager.isMaster(deck);
+		const double lenSecs = player.getLengthInSeconds();
+		const double remSecs = (lenSecs > 0.0) ? (1.0 - player.getPositionRelative()) * lenSecs : 999.0;
+
+		currentState.playing[deck]         = player.isPlaying();
+		currentState.cueActive[deck]       = audioEngine.isDeckInHeadphones(deck);
+		currentState.beatFxOn[deck]        = gui.isBeatFxOn();
+		currentState.loopActive[deck]      = player.isLooping();
+		currentState.quantizePending[deck] = gui.getController().hasPendingAction();
+		currentState.endNear[deck]         = player.isPlaying() && remSecs <= 30.0;
+		currentState.sync[deck]            = beatSyncManager.isSynced(deck);
+		currentState.master[deck]          = beatSyncManager.isMaster(deck);
 		for (int cueIndex = 0; cueIndex < 6; ++cueIndex)
 			currentState.hotCues[deck][cueIndex] = gui.isHotCueSet(cueIndex);
 
 		const float rms = player.getRMSLevel();
 		const int mappedRms = juce::jlimit(0, 127,
 			static_cast<int>(juce::jmap(rms, -60.0f, 0.0f, 0.0f, 127.0f)));
-		currentState.vuValue[deck] = static_cast<float>(mappedRms);
+		currentState.vuValue[deck] = mappedRms;
 
-		if (forceSendAll || currentState.playing[deck] != midiFeedbackState.playing[deck])
+		const bool playLed = currentState.endNear[deck]
+			? (currentState.playing[deck] && blinkOn)
+			: currentState.playing[deck];
+		const bool prevPlayLed = midiFeedbackState.endNear[deck]
+			? (midiFeedbackState.playing[deck] && !blinkOn)
+			: midiFeedbackState.playing[deck];
+
+		if (forceSendAll || playLed != prevPlayLed || currentState.endNear[deck])
 			midiMapper.sendBoolFeedback(deck == 0 ? Midi::MidiActionTarget::Deck1_Play
-				: Midi::MidiActionTarget::Deck2_Play,
-				currentState.playing[deck]);
+				: Midi::MidiActionTarget::Deck2_Play, playLed);
 
 		if (forceSendAll || currentState.cueActive[deck] != midiFeedbackState.cueActive[deck])
 			midiMapper.sendBoolFeedback(deck == 0 ? Midi::MidiActionTarget::Deck1_HeadphoneCue
@@ -909,10 +1004,13 @@ void MainComponent::timerCallback()
 				: Midi::MidiActionTarget::Deck2_BeatFxOn,
 				currentState.beatFxOn[deck]);
 
-		if (forceSendAll || currentState.loopActive[deck] != midiFeedbackState.loopActive[deck])
+		const bool loopLed = currentState.quantizePending[deck]
+			? blinkOn
+			: currentState.loopActive[deck];
+		if (forceSendAll || currentState.loopActive[deck] != midiFeedbackState.loopActive[deck]
+			|| currentState.quantizePending[deck])
 			midiMapper.sendBoolFeedback(deck == 0 ? Midi::MidiActionTarget::Deck1_Reloop
-				: Midi::MidiActionTarget::Deck2_Reloop,
-				currentState.loopActive[deck]);
+				: Midi::MidiActionTarget::Deck2_Reloop, loopLed);
 
 		if (forceSendAll || currentState.sync[deck] != midiFeedbackState.sync[deck])
 			midiMapper.sendBoolFeedback(deck == 0 ? Midi::MidiActionTarget::Deck1_Sync
@@ -926,19 +1024,34 @@ void MainComponent::timerCallback()
 
 		for (int cueIndex = 0; cueIndex < 6; ++cueIndex) {
 			if (forceSendAll || currentState.hotCues[deck][cueIndex] != midiFeedbackState.hotCues[deck][cueIndex]) {
-				const int base = deck == 0
+				const bool set = currentState.hotCues[deck][cueIndex];
+				const int baseUnified = deck == 0
+					? static_cast<int>(Midi::MidiActionTarget::Deck1_HotCue_1)
+					: static_cast<int>(Midi::MidiActionTarget::Deck2_HotCue_1);
+				const int baseSet = deck == 0
 					? static_cast<int>(Midi::MidiActionTarget::Deck1_HotCueSet_1)
 					: static_cast<int>(Midi::MidiActionTarget::Deck2_HotCueSet_1);
-				midiMapper.sendBoolFeedback(
-					static_cast<Midi::MidiActionTarget>(base + cueIndex),
-					currentState.hotCues[deck][cueIndex]);
+				const int baseJump = deck == 0
+					? static_cast<int>(Midi::MidiActionTarget::Deck1_HotCueJump_1)
+					: static_cast<int>(Midi::MidiActionTarget::Deck2_HotCueJump_1);
+				midiMapper.sendBoolFeedback(static_cast<Midi::MidiActionTarget>(baseUnified + cueIndex), set);
+				midiMapper.sendBoolFeedback(static_cast<Midi::MidiActionTarget>(baseSet + cueIndex), set);
+				midiMapper.sendBoolFeedback(static_cast<Midi::MidiActionTarget>(baseJump + cueIndex), set);
 			}
 		}
 
-		midiMapper.sendValueFeedback(deck == 0 ? Midi::MidiActionTarget::Deck1_VuMeter
-			: Midi::MidiActionTarget::Deck2_VuMeter,
-			mappedRms);
+		if (forceSendAll || (canSendVu && currentState.vuValue[deck] != midiFeedbackState.vuValue[deck])) {
+			midiMapper.sendValueFeedback(deck == 0 ? Midi::MidiActionTarget::Deck1_VuMeter
+				: Midi::MidiActionTarget::Deck2_VuMeter,
+				mappedRms);
+			sentAnyVu = true;
+		} else {
+			currentState.vuValue[deck] = midiFeedbackState.vuValue[deck];
+		}
 	}
+
+	if (sentAnyVu)
+		lastVuFeedbackTimeMs = nowMs;
 
 	midiFeedbackState = currentState;
 

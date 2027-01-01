@@ -27,7 +27,7 @@ public:
 
     /// Convert a MIDI mapping target + message into a shared Action.
     /// Returns false if the target has no action (e.g. None or VU meter).
-    static bool midiTargetToAction(Midi::MidiActionTarget target, int value, bool isPress, Action& outAction) noexcept;
+    static bool midiTargetToAction(Midi::MidiActionTarget target, int value, bool isPress, Action& outAction, bool shiftHeld = false) noexcept;
 
     // ── EQ Link (shared across mouse, MIDI, keyboard) ──────────────────────
 

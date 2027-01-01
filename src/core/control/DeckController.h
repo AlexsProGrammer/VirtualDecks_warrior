@@ -128,7 +128,7 @@ private:
     void handleEq(int band, double value);
     void handleFilter(double value);
     void handleTrim(double value);
-    void handleJog(double delta);
+    void handleJog(double deltaSeconds, bool shiftFast = false);
 
     void queueOrExecute(const Action& action, float hotCueHue = 0.0f);
     void executeActionImmediate(const Action& action, float hotCueHue = 0.0f);
@@ -159,6 +159,8 @@ private:
     int    beatFxDivision = 2;
 
     PendingAction pendingAction;
+    double        jogBendTimerSecs = 0.0;
+    bool          jogBendActive    = false;
 };
 
 } // namespace Control
